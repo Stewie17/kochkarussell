@@ -1,0 +1,87 @@
+# Kochkarussell
+
+Eine kleine, deutschsprachige Web-App (PWA), die auf Knopfdruck **vier Gerichte für die Woche** auslost.
+Ohne Konto, ohne Server-Datenbank, ohne Tracking. Alle Daten bleiben auf deinem iPhone.
+
+## Dateien
+
+| Datei | Zweck |
+|---|---|
+| `index.html` | Oberfläche (alle Ansichten und Dialoge) |
+| `styles.css` | Gestaltung, für iPhone optimiert, mit Dunkelmodus |
+| `app.js` | Bedienung, Gerichte verwalten, Koch-Historie, Export/Import |
+| `planner.js` | Auslosung und Gewichtung (reine Logik) |
+| `db.js` | Lokale Speicherung mit IndexedDB |
+| `sw.js` | Service Worker für den Offline-Betrieb |
+| `manifest.webmanifest`, `icons/` | PWA-Konfiguration und App-Symbole |
+
+Es gibt keinen Build-Schritt und keine Abhängigkeiten. Die Dateien werden so, wie sie sind, ausgeliefert.
+
+## 1. Die App ins Internet stellen (einmalig)
+
+Damit das iPhone die App installieren und **offline** nutzen kann, muss sie einmal über **https://** geladen werden.
+(Über eine einfache `http://`-Adresse im WLAN startet die App zwar, aber der Offline-Modus funktioniert dort nicht.)
+Der Webspace liefert nur die Dateien aus. Deine Gerichte werden nie dorthin übertragen.
+
+Kostenlose Möglichkeiten, zum Beispiel:
+
+- **Netlify Drop:** <https://app.netlify.com/drop> öffnen und den ganzen Ordner `Essensplaner` hineinziehen. Du erhältst eine `https://…netlify.app`-Adresse.
+- **GitHub Pages:** Den Ordnerinhalt in ein Repository hochladen und unter *Settings → Pages* veröffentlichen.
+- Jeder andere Webspace mit HTTPS. Die App funktioniert auch in einem Unterordner.
+
+Zum Ausprobieren am Computer genügt ein lokaler Server:
+
+```bash
+cd Essensplaner && python3 -m http.server 8080
+```
+
+Danach <http://localhost:8080> öffnen (auf `localhost` funktioniert auch der Offline-Modus).
+
+## 2. Auf dem iPhone öffnen und zum Home-Bildschirm hinzufügen
+
+1. Öffne die https-Adresse in **Safari**.
+2. Tippe auf das **Teilen-Symbol** (Quadrat mit Pfeil nach oben).
+3. Wähle **„Zum Home-Bildschirm“**. Falls nötig, scrollst du im Menü etwas nach unten.
+4. Lass „Als Web-App öffnen“ eingeschaltet und tippe auf **„Hinzufügen“**.
+5. Starte das Kochkarussell ab jetzt **über das Symbol auf dem Home-Bildschirm**.
+
+> **Wichtig:** Auf dem iPhone haben Safari und die Home-Bildschirm-App **getrennte Speicher**.
+> Gerichte, die du in einem Safari-Tab anlegst, erscheinen nicht in der Home-Bildschirm-App.
+> Nutze deshalb nur die App vom Home-Bildschirm, oder übertrage die Daten per Export/Import.
+
+## 3. Offline nutzen
+
+- Beim ersten Start (mit Internet) speichert die App alle benötigten Dateien auf dem Gerät.
+  Unter **Sichern → Offline & Speicher** steht danach „✅ Die App ist offline verfügbar“.
+  Steht dort noch „⏳ wird eingerichtet“, schließe die App einmal und öffne sie wieder.
+- Danach startet die App auch im Flugmodus. Ohne Internet zeigt sie oben einen Hinweis an. Alle Funktionen arbeiten weiter.
+- Updates: Wenn du neue Dateien hochlädst, erhöhe in `sw.js` den Wert `CACHE_VERSION` (z. B. `'v2'`).
+  Beim nächsten Start mit Internet lädt die App die neue Version und bietet „Neu laden“ an.
+
+## 4. Daten sichern und übertragen
+
+- **Sichern → Sicherung exportieren** erstellt eine Datei `kochkarussell-sicherung-JJJJ-MM-TT.json`.
+  Auf dem iPhone öffnet sich das Teilen-Menü. Wähle dort **„In Dateien sichern“** (z. B. iCloud Drive), AirDrop oder Mail.
+- **Sichern → Sicherung importieren …** liest eine solche Datei wieder ein. Die Sammlung auf dem Gerät wird **ersetzt**; vorher fragt die App nach.
+  Ungültige Dateien werden abgelehnt, und deine bestehenden Daten bleiben dann unverändert.
+- Exportiere gelegentlich eine Sicherung, zum Beispiel bevor du das iPhone wechselst oder die App löschst.
+  Wenn du das Symbol vom Home-Bildschirm löschst, werden auch die Daten gelöscht.
+
+## Wie die Auslosung funktioniert
+
+Bei jedem Tippen auf **„Gerichte auslosen“** passiert Folgendes (`planner.js`):
+
+1. **Anzahl:** Die App wählt vier *verschiedene* Gerichte aus. Hast du weniger Gerichte, zeigt sie alle vorhandenen an und füllt nichts mit Wiederholungen auf.
+2. **Vegetarisch:** Zufällig wird festgelegt, ob 1 oder 2 Gerichte vegetarisch sein sollen. Ist das mit deiner Sammlung nicht möglich, nimmt die App den nächstmöglichen Wert.
+3. **Beilagen:** Die Gerichte werden nacheinander gezogen. Dabei kommen bevorzugt Gerichte mit einer **noch nicht verwendeten Beilage** zum Zug. Die App macht bis zu 60 Versuche (fest begrenzt, keine Endlosschleife) und behält den ersten Vorschlag mit der größtmöglichen Beilagen-Vielfalt.
+4. **Gewichtung:** Innerhalb der erlaubten Kandidaten wird gewichtet zufällig gezogen:
+   - *Häufigkeit:* Gewicht = 1 / (1 + Anzahl Kochvorgänge mehr als das am seltensten gekochte Gericht).
+     Ein Gericht, das zweimal öfter gekocht wurde als das seltenste, hat also ein Drittel des Gewichts.
+   - *Zuletzt gekocht:* Heute gekochte Gerichte erhalten 25 % des Gewichts. Das Gewicht steigt dann gleichmäßig an und ist nach 4 Wochen wieder bei 100 %.
+   - *Abwechslung beim Neu-Auslosen:* Gerichte aus dem direkt vorherigen Vorschlag zählen nur halb.
+   - Jedes Gericht behält ein Mindestgewicht. So bleibt die Auswahl zufällig, und auch oft gekochte Gerichte kommen gelegentlich vor.
+
+Kann eine Regel nicht eingehalten werden, erscheint **direkt über dem Vorschlag** ein Hinweis, was ergänzt werden sollte,
+etwa „Es gibt zu wenige vegetarische Gerichte …“ oder „Es gibt zu wenige verschiedene Beilagen …“.
+
+Ein Gericht zählt erst als gekocht, wenn du **„✅ Gekocht“** antippst. Das bloße Auslosen ändert nichts an der Historie.

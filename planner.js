@@ -1,0 +1,204 @@
+/*
+ * Planner: Auslosung der Wochengerichte und Gewichtung.
+ * Reine Logik ohne Zugriff auf DOM oder Datenbank, damit sie leicht testbar bleibt.
+ */
+(function (global) {
+  'use strict';
+
+  const TARGET = 4;            // Anzahl Gerichte pro Vorschlag
+  const VEG_MIN = 1;           // gewünschte vegetarische Gerichte: mindestens …
+  const VEG_MAX = 2;           // … und höchstens
+  const ATTEMPTS = 60;         // Versuche, um möglichst viele verschiedene Beilagen zu finden
+  const RECENCY_DAYS = 28;     // ab so vielen Tagen gilt ein Gericht als "lange nicht gekocht"
+  const DAY = 24 * 60 * 60 * 1000;
+
+  /** Koch-Statistik eines Gerichts aus seinem Koch-Protokoll. */
+  function stats(dish) {
+    const log = Array.isArray(dish.cookLog) ? dish.cookLog : [];
+    let last = null;
+    for (const iso of log) {
+      const t = Date.parse(iso);
+      if (!Number.isNaN(t) && (last === null || t > last)) last = t;
+    }
+    return { count: log.length, last: last === null ? null : new Date(last) };
+  }
+
+  /**
+   * Gewicht für die Zufallsauswahl. Höher = wahrscheinlicher.
+   * - Häufigkeit: relativ zum am seltensten gekochten Gericht (1, 1/2, 1/3, …)
+   * - Zuletzt gekocht: heute gekocht → 0,25; nach 4 Wochen wieder volles Gewicht
+   * - Gerichte aus dem direkt vorherigen Vorschlag werden halbiert, damit ein
+   *   erneutes Auslosen spürbar etwas Neues bringt.
+   */
+  function weight(dish, ctx) {
+    const s = stats(dish);
+    const countFactor = 1 / (1 + Math.max(0, s.count - ctx.minCount));
+    let recencyFactor = 1;
+    if (s.last) {
+      const days = Math.max(0, (ctx.now - s.last.getTime()) / DAY);
+      recencyFactor = 0.25 + 0.75 * Math.min(1, days / RECENCY_DAYS);
+    }
+    let w = countFactor * recencyFactor;
+    if (ctx.previous && ctx.previous.has(dish.id)) w *= 0.5;
+    return Math.max(w, 0.02);
+  }
+
+  function weightedPick(items, weights, rnd) {
+    let total = 0;
+    for (const w of weights) total += w;
+    let r = rnd() * total;
+    for (let i = 0; i < items.length; i++) {
+      r -= weights[i];
+      if (r < 0) return items[i];
+    }
+    return items[items.length - 1];
+  }
+
+  function shuffle(arr, rnd) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  /**
+   * Lost einen Vorschlag aus.
+   * @param {Array} dishes   alle Gerichte
+   * @param {Object} opts    { previousIds: string[], allSides: string[], random: () => number, now: number }
+   * @returns {{ ids: string[], notes: {type:string, text:string}[] }}
+   */
+  function draw(dishes, opts = {}) {
+    const rnd = opts.random || Math.random;
+    const now = opts.now || Date.now();
+    const notes = [];
+    const list = (dishes || []).filter(d => d && d.id);
+
+    if (list.length === 0) {
+      notes.push({ type: 'count', text: 'Deine Sammlung ist noch leer. Lege unter „Gerichte“ mindestens vier Gerichte an, dann kann ich auslosen.' });
+      return { ids: [], notes };
+    }
+
+    // Regel 1: vier verschiedene Gerichte – oder so viele, wie vorhanden sind.
+    const n = Math.min(TARGET, list.length);
+    if (list.length < TARGET) {
+      const missing = TARGET - list.length;
+      notes.push({
+        type: 'count',
+        text: `Es sind nur ${list.length} ${list.length === 1 ? 'Gericht' : 'verschiedene Gerichte'} vorhanden. ` +
+          `Ergänze ${missing === 1 ? 'ein weiteres Gericht' : missing + ' weitere Gerichte'}, damit vier verschiedene ausgelost werden können.`
+      });
+    }
+
+    // Regel 2: 1–2 vegetarische Gerichte (zufällig 1 oder 2), soweit möglich.
+    const veg = list.filter(d => d.vegetarian);
+    const meat = list.filter(d => !d.vegetarian);
+    const lo = Math.max(0, n - meat.length);   // so viele vegetarische braucht es mindestens
+    const hi = Math.min(veg.length, n);        // so viele vegetarische gibt es höchstens
+    const wish = rnd() < 0.5 ? VEG_MIN : VEG_MAX;
+    const vegCount = clamp(wish, lo, hi);
+
+    if (vegCount < VEG_MIN) {
+      notes.push({
+        type: 'veg',
+        text: veg.length === 0
+          ? 'Es gibt noch keine vegetarischen Gerichte. Ergänze mindestens ein vegetarisches Gericht, damit jede Woche eines dabei ist.'
+          : 'Es gibt zu wenige vegetarische Gerichte für die gewünschte Anzahl. Ergänze vegetarische Gerichte.'
+      });
+    } else if (vegCount > VEG_MAX) {
+      notes.push({
+        type: 'veg',
+        text: `Es gibt zu wenige Gerichte mit Fleisch oder Fisch, deshalb sind ${vegCount} statt höchstens ${VEG_MAX} Gerichte vegetarisch. ` +
+          'Ergänze nicht-vegetarische Gerichte.'
+      });
+    }
+
+    // Gewichte einmal vorberechnen.
+    const counts = list.map(d => stats(d).count);
+    const ctx = { now, minCount: Math.min(...counts), previous: new Set(opts.previousIds || []) };
+    const w = new Map(list.map(d => [d.id, weight(d, ctx)]));
+
+    // Regel 3 + 4: Beilagen möglichst verschieden, seltener Gekochtes bevorzugt.
+    // Gierige, gewichtete Zufallsauswahl mit mehreren Versuchen; der erste Versuch
+    // mit der bestmöglichen Beilagen-Vielfalt gewinnt. Die Anzahl der Versuche ist
+    // fest begrenzt – es gibt keine Endlosschleife.
+    const sidesInCollection = new Set(list.map(d => d.side || 'Sonstiges'));
+    const maxDistinct = Math.min(n, sidesInCollection.size);
+
+    let { best, bestDistinct } = pickSet(vegCount);
+    // Lässt sich mit der anderen erlaubten Anzahl (1 statt 2 oder umgekehrt)
+    // mehr Beilagen-Vielfalt erreichen, werden so beide Regeln erfüllt.
+    const alt = vegCount === VEG_MIN ? VEG_MAX : vegCount === VEG_MAX ? VEG_MIN : null;
+    if (bestDistinct < maxDistinct && alt !== null && alt >= lo && alt <= hi) {
+      const other = pickSet(alt);
+      if (other.bestDistinct > bestDistinct) ({ best, bestDistinct } = other);
+    }
+
+    if (bestDistinct < n) {
+      if (sidesInCollection.size < n) {
+        const missingSides = (opts.allSides || []).filter(s => !sidesInCollection.has(s));
+        const tip = missingSides.length
+          ? ` Ergänze Gerichte mit anderen Beilagen, zum Beispiel ${missingSides.slice(0, 3).join(', ')}.`
+          : ' Ergänze Gerichte mit anderen Beilagen.';
+        notes.push({
+          type: 'side',
+          text: `Es gibt zu wenige verschiedene Beilagen für ${n} unterschiedliche Beilagen ` +
+            `(vorhanden: ${[...sidesInCollection].join(', ')}). Deshalb kommt eine Beilage mehrfach vor.` + tip
+        });
+      } else {
+        notes.push({
+          type: 'side',
+          text: 'Zusammen mit der vegetarischen Vorgabe ließen sich nicht lauter verschiedene Beilagen kombinieren. ' +
+            'Ergänze vegetarische und nicht-vegetarische Gerichte mit unterschiedlichen Beilagen.'
+        });
+      }
+    }
+
+    return { ids: best ? best.map(d => d.id) : [], notes };
+
+    function pickSet(vegCount) {
+      let best = null;
+      let bestDistinct = -1;
+
+      for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+        const slots = shuffle(
+          Array(vegCount).fill(true).concat(Array(n - vegCount).fill(false)),
+          rnd
+        );
+        const chosen = [];
+        const chosenIds = new Set();
+        const usedSides = new Map();
+
+        for (const wantVeg of slots) {
+          const pool = (wantVeg ? veg : meat).filter(d => !chosenIds.has(d.id));
+          if (pool.length === 0) break; // kann wegen lo/hi nicht passieren – nur Absicherung
+          let candidates = pool.filter(d => !usedSides.has(d.side || 'Sonstiges'));
+          if (candidates.length === 0) {
+            // Keine neue Beilage möglich: die bisher am seltensten genutzte wählen.
+            const minUse = Math.min(...pool.map(d => usedSides.get(d.side || 'Sonstiges')));
+            candidates = pool.filter(d => usedSides.get(d.side || 'Sonstiges') === minUse);
+          }
+          const pick = weightedPick(candidates, candidates.map(d => w.get(d.id)), rnd);
+          chosen.push(pick);
+          chosenIds.add(pick.id);
+          const side = pick.side || 'Sonstiges';
+          usedSides.set(side, (usedSides.get(side) || 0) + 1);
+        }
+
+        if (usedSides.size > bestDistinct) {
+          best = chosen;
+          bestDistinct = usedSides.size;
+        }
+        if (bestDistinct >= maxDistinct) break;
+      }
+      return { best, bestDistinct };
+    }
+  }
+
+  global.Planner = { draw, stats, weight, TARGET };
+})(typeof window !== 'undefined' ? window : globalThis);

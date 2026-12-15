@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Kochkarussell</title>
+  <meta name="description" content="Wochenplan mit vier zufälligen Gerichten – offline, ohne Konto.">
+  <meta name="theme-color" content="#2f6b4f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Kochkarussell">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="viewTitle">Wochenvorschlag</h1>
+    <span id="netPill" class="pill pill-offline" hidden>Offline</span>
+  </header>
+
+  <div id="offlineBanner" class="banner" role="status" hidden>
+    Du bist offline. Kein Problem: Die App und alle Daten liegen auf deinem Gerät.
+  </div>
+
+  <main>
+    <!-- Wochenvorschlag -->
+    <section id="view-plan" class="view" data-title="Wochenvorschlag">
+      <div id="planNotes" class="notes" aria-live="polite"></div>
+      <div id="planCards" class="cards"></div>
+      <div id="planEmpty" class="empty" hidden>
+        <p class="empty-emoji" aria-hidden="true">🍽️</p>
+        <p>Noch kein Vorschlag. Tippe unten auf <strong>„Gerichte auslosen“</strong>.</p>
+      </div>
+      <div class="quick">
+        <button class="quick-btn" data-goto="dishes"><span aria-hidden="true">📋</span>Meine Gerichte verwalten</button>
+        <button class="quick-btn" data-goto="cooked"><span aria-hidden="true">✅</span>Gekochte Gerichte markieren</button>
+        <button class="quick-btn" data-goto="backup"><span aria-hidden="true">💾</span>Sammlung sichern oder wiederherstellen</button>
+      </div>
+    </section>
+
+    <!-- Gerichte verwalten -->
+    <section id="view-dishes" class="view" data-title="Meine Gerichte" hidden>
+      <button class="btn btn-primary btn-block" data-action="new-dish">＋ Neues Gericht</button>
+      <div class="filters">
+        <input id="dishSearch" type="search" placeholder="Gericht suchen …" aria-label="Gericht suchen" autocomplete="off">
+        <select id="dishFilter" aria-label="Filter">
+          <option value="all">Alle</option>
+          <option value="veg">Nur vegetarisch</option>
+          <option value="meat">Nur mit Fleisch/Fisch</option>
+        </select>
+      </div>
+      <p id="dishCount" class="muted small"></p>
+      <ul id="dishList" class="list"></ul>
+
+      <details class="panel" id="sidesPanel">
+        <summary>Beilagen-Kategorien verwalten</summary>
+        <p class="muted small">Diese Kategorien stehen beim Bearbeiten eines Gerichts zur Auswahl.</p>
+        <ul id="sideList" class="side-list"></ul>
+        <form id="sideForm" class="inline-form">
+          <input id="sideInput" type="text" maxlength="30" placeholder="Neue Beilage, z. B. Couscous" aria-label="Neue Beilage" autocomplete="off">
+          <button class="btn" type="submit">Hinzufügen</button>
+        </form>
+      </details>
+    </section>
+
+    <!-- Gekocht markieren -->
+    <section id="view-cooked" class="view" data-title="Gekocht markieren" hidden>
+      <p class="muted">Markiere ein Gericht, sobald du es gekocht hast. Seltener und länger nicht gekochte Gerichte werden dann öfter ausgelost.</p>
+      <div id="cookedCurrent"></div>
+      <input id="cookedSearch" type="search" placeholder="Gericht suchen …" aria-label="Gericht suchen" autocomplete="off">
+      <ul id="cookedList" class="list"></ul>
+    </section>
+
+    <!-- Sichern -->
+    <section id="view-backup" class="view" data-title="Sichern & Wiederherstellen" hidden>
+      <div class="panel">
+        <h2>Sammlung sichern</h2>
+        <p id="backupSummary" class="muted"></p>
+        <button class="btn btn-primary btn-block" data-action="export">Sicherung exportieren</button>
+        <p class="muted small">Erstellt eine Datei (<code>.json</code>) mit allen Gerichten, Beilagen und der Koch-Historie. Auf dem iPhone kannst du sie z. B. in „Dateien“ oder iCloud Drive sichern.</p>
+        <p id="lastExport" class="muted small"></p>
+      </div>
+      <div class="panel">
+        <h2>Sammlung wiederherstellen</h2>
+        <p class="muted small">Wähle eine zuvor exportierte Sicherungsdatei. <strong>Die aktuelle Sammlung auf diesem Gerät wird dabei ersetzt.</strong></p>
+        <label class="btn btn-block file-btn">
+          Sicherung importieren …
+          <input id="importInput" type="file" accept=".json,application/json,text/plain">
+        </label>
+      </div>
+      <div class="panel">
+        <h2>Offline &amp; Speicher</h2>
+        <p id="offlineInfo" class="muted small">Prüfe Offline-Bereitschaft …</p>
+      </div>
+      <div class="panel panel-danger">
+        <h2>Neu anfangen</h2>
+        <p class="muted small">Löscht alle Gerichte und die Koch-Historie und lädt wieder die Beispiel-Sammlung.</p>
+        <button class="btn btn-danger btn-block" data-action="reset-all">Alles zurücksetzen</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="drawBar" class="drawbar">
+    <button id="drawBtn" class="btn btn-primary btn-draw" data-action="draw">🎲 Gerichte auslosen</button>
+  </div>
+
+  <nav class="tabbar" aria-label="Hauptnavigation">
+    <button class="tab is-active" data-goto="plan"><span aria-hidden="true">🎲</span>Vorschlag</button>
+    <button class="tab" data-goto="dishes"><span aria-hidden="true">📋</span>Gerichte</button>
+    <button class="tab" data-goto="cooked"><span aria-hidden="true">✅</span>Gekocht</button>
+    <button class="tab" data-goto="backup"><span aria-hidden="true">💾</span>Sichern</button>
+  </nav>
+
+  <!-- Gericht bearbeiten -->
+  <dialog id="dishDialog" class="sheet">
+    <form id="dishForm" method="dialog" novalidate>
+      <h2 id="dishDialogTitle">Gericht</h2>
+
+      <label class="field">
+        <span>Name *</span>
+        <input id="fName" name="name" type="text" maxlength="80" required autocomplete="off" placeholder="z. B. Gemüse-Curry">
+        <small id="fNameError" class="error" hidden>Bitte gib einen Namen ein.</small>
+      </label>
+
+      <div class="field">
+        <span>Beilage</span>
+        <div class="row">
+          <select id="fSide" name="side"></select>
+          <button type="button" class="btn" data-action="toggle-new-side" aria-label="Neue Beilage anlegen">＋ Neu</button>
+        </div>
+        <div id="newSideRow" class="row" hidden>
+          <input id="fNewSide" type="text" maxlength="30" placeholder="Name der neuen Beilage" autocomplete="off">
+          <button type="button" class="btn" data-action="add-side-inline">Übernehmen</button>
+        </div>
+      </div>
+
+      <fieldset class="field">
+        <legend>Vegetarisch?</legend>
+        <div class="segmented">
+          <label><input type="radio" name="veg" value="yes"><span>🌱 Ja, vegetarisch</span></label>
+          <label><input type="radio" name="veg" value="no"><span>🍖 Nein</span></label>
+        </div>
+      </fieldset>
+
+      <label class="field">
+        <span>Zutaten / Beschreibung <em>(optional)</em></span>
+        <textarea id="fDesc" name="description" rows="3" maxlength="1000"></textarea>
+      </label>
+
+      <label class="field">
+        <span>Notiz <em>(optional)</em></span>
+        <textarea id="fNote" name="note" rows="2" maxlength="500"></textarea>
+      </label>
+
+      <div id="historyBox" class="panel" hidden>
+        <h3>Koch-Historie</h3>
+        <p id="historyText"></p>
+        <div class="row wrap">
+          <button type="button" class="btn" data-action="dialog-cook">✅ Heute gekocht</button>
+          <button type="button" class="btn" data-action="dialog-undo">↶ Letzte Markierung zurücknehmen</button>
+          <button type="button" class="btn" data-action="dialog-reset-history">Historie zurücksetzen</button>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-danger" data-action="delete-dish" id="deleteDishBtn">Löschen</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-action="close-dialog">Abbrechen</button>
+        <button type="submit" class="btn btn-primary">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Bestätigung -->
+  <dialog id="confirmDialog" class="sheet sheet-small">
+    <form method="dialog">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText"></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button value="cancel" class="btn">Abbrechen</button>
+        <button value="ok" id="confirmOk" class="btn btn-primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toastText"></span>
+    <button id="toastAction" class="toast-action" hidden></button>
+  </div>
+
+  <noscript><p class="banner">Bitte aktiviere JavaScript, um das Kochkarussell zu nutzen.</p></noscript>
+
+  <script src="db.js"></script>
+  <script src="planner.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
