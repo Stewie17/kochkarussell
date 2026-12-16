@@ -55,8 +55,12 @@ Danach <http://localhost:8080> öffnen (auf `localhost` funktioniert auch der Of
   Unter **Sichern → Offline & Speicher** steht danach „✅ Die App ist offline verfügbar“.
   Steht dort noch „⏳ wird eingerichtet“, schließe die App einmal und öffne sie wieder.
 - Danach startet die App auch im Flugmodus. Ohne Internet zeigt sie oben einen Hinweis an. Alle Funktionen arbeiten weiter.
-- Updates: Wenn du neue Dateien hochlädst, erhöhe in `sw.js` den Wert `CACHE_VERSION` (z. B. `'v2'`).
-  Beim nächsten Start mit Internet lädt die App die neue Version und bietet „Neu laden“ an.
+- **Updates:** Wenn du neue Dateien hochlädst, erhöhe in `sw.js` den Wert `CACHE_VERSION` (z. B. von `'v5'` auf `'v6'`).
+  Die App sucht beim Start und jedes Mal, wenn du sie wieder in den Vordergrund holst, nach einer neuen Version (höchstens einmal pro Minute, nur mit Internet).
+  Findet sie eine, lädt sie die Dateien im Hintergrund und startet sich **automatisch neu**. Danach erscheint „App wurde aktualisiert auf Version …“.
+  Bearbeitest du gerade ein Gericht, wartet sie damit, bis du den Dialog schließt.
+  Die aktive Version steht unter **Sichern → Offline & Speicher** („🏷️ App-Version“).
+  GitHub Pages braucht nach dem Hochladen 1–2 Minuten, bis die neuen Dateien online sind.
 
 ## 4. Daten sichern und übertragen
 

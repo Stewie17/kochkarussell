@@ -800,33 +800,88 @@
         parts.push(persisted ? '🔒 Daten sind als dauerhaft markiert.' : 'ℹ️ Daten liegen lokal; exportiere gelegentlich eine Sicherung.');
       } catch { /* ignorieren */ }
     }
+    const version = await getAppVersion();
+    if (version) parts.push(`🏷️ App-Version: ${version}`);
     $('#offlineInfo').innerHTML = parts.map(esc).join('<br>');
+  }
+
+  /** Fragt den Service Worker nach der Version der aktiven App-Dateien. */
+  function getAppVersion() {
+    const ctrl = 'serviceWorker' in navigator && navigator.serviceWorker.controller;
+    if (!ctrl) return Promise.resolve(null);
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => resolve(null), 1000);
+      channel.port1.onmessage = (ev) => { clearTimeout(timer); resolve(ev.data); };
+      ctrl.postMessage('getVersion', [channel.port2]);
+    });
+  }
+
+  /* ---------- Automatische Updates ---------- */
+
+  const UPDATE_CHECK_INTERVAL = 60 * 1000; // höchstens einmal pro Minute nachsehen
+  let swRegistration = null;
+  let lastUpdateCheck = 0;
+  let updatePending = false;
+  let reloading = false;
+
+  /** Nach Updates suchen – beim Start und jedes Mal, wenn die App wieder in den Vordergrund kommt. */
+  function checkForUpdate() {
+    if (!swRegistration || !navigator.onLine) return;
+    if (Date.now() - lastUpdateCheck < UPDATE_CHECK_INTERVAL) return;
+    lastUpdateCheck = Date.now();
+    swRegistration.update().catch(() => { /* offline o. Ä. – später erneut */ });
+  }
+
+  /** Während ein Dialog offen ist, nicht neu laden – sonst gingen Eingaben verloren. */
+  function isBusy() {
+    return $('#dishDialog').open || $('#confirmDialog').open;
+  }
+
+  function applyUpdate() {
+    if (reloading) return;
+    if (isBusy()) { updatePending = true; return; }
+    reloading = true;
+    try { sessionStorage.setItem('kk-updated', '1'); } catch { /* ignorieren */ }
+    location.reload();
   }
 
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator) || !window.isSecureContext) { updateOfflineInfo(); return; }
-    const hadController = !!navigator.serviceWorker.controller;
+    let controlled = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then(reg => {
-      reg.addEventListener('updatefound', () => {
-        const sw = reg.installing;
-        if (!sw) return;
-        sw.addEventListener('statechange', () => {
-          if (sw.state === 'activated' && !hadController) {
-            toast('Die App ist jetzt offline verfügbar.');
-            updateOfflineInfo();
-          }
-        });
-      });
+      swRegistration = reg;
+      lastUpdateCheck = Date.now(); // register() prüft beim Start bereits selbst
     }).catch(e => {
       console.error(e);
       $('#offlineInfo').textContent = '⚠️ Offline-Modus konnte nicht eingerichtet werden.';
     });
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      updateOfflineInfo();
-      if (hadController) {
-        toast('Eine neue Version der App ist bereit.', { actionLabel: 'Neu laden', onAction: () => location.reload(), duration: 10000 });
+      if (controlled) {
+        // Eine neue Version hat übernommen: automatisch neu laden.
+        applyUpdate();
+      } else {
+        // Erste Installation: ab jetzt offline verfügbar.
+        controlled = true;
+        toast('Die App ist jetzt offline verfügbar.');
       }
+      updateOfflineInfo();
     });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    });
+    window.addEventListener('pageshow', checkForUpdate);
+    window.addEventListener('online', checkForUpdate);
+    // Aufgeschobenes Update nachholen, sobald der Dialog geschlossen ist.
+    ['#dishDialog', '#confirmDialog'].forEach(sel => $(sel).addEventListener('close', () => {
+      if (updatePending) setTimeout(() => { if (updatePending && !isBusy()) applyUpdate(); }, 400);
+    }));
+    try {
+      if (sessionStorage.getItem('kk-updated')) {
+        sessionStorage.removeItem('kk-updated');
+        getAppVersion().then(v => toast(`App wurde aktualisiert${v ? ' auf Version ' + v : ''}.`));
+      }
+    } catch { /* ignorieren */ }
     updateOfflineInfo();
   }
 

@@ -2,8 +2,15 @@
  * Service Worker: speichert alle App-Dateien im Cache, damit die App offline startet.
  * Nach Änderungen an App-Dateien CACHE_VERSION erhöhen, damit Geräte die neue Version laden.
  */
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const CACHE_NAME = 'essensplaner-' + CACHE_VERSION;
+
+// Die App fragt hierüber die aktive Version ab (Anzeige unter „Sichern“).
+self.addEventListener('message', (event) => {
+  if (event.data === 'getVersion' && event.ports && event.ports[0]) {
+    event.ports[0].postMessage(CACHE_VERSION);
+  }
+});
 
 const APP_FILES = [
   './',
