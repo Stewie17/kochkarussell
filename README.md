@@ -60,7 +60,9 @@ Danach <http://localhost:8080> öffnen (auf `localhost` funktioniert auch der Of
 
 ## 4. Daten sichern und übertragen
 
-- **Sichern → Sicherung exportieren** erstellt eine Datei `kochkarussell-sicherung-JJJJ-MM-TT.json`.
+- **Sichern → Sicherung exportieren** erstellt eine Datei `kochkarussell-sicherung-JJJJ-MM-TT_HH-MM.json`.
+  Sie enthält jedes Gericht mit **allen** Angaben (auch Notizen mit Links, Fleischart und Koch-Historie) sowie die Beilagen- und Fleischarten-Listen.
+  Vor dem Speichern prüft die App, ob sich die Datei verlustfrei wieder einlesen lässt.
   Auf dem iPhone öffnet sich das Teilen-Menü. Wähle dort **„In Dateien sichern“** (z. B. iCloud Drive), AirDrop oder Mail.
 - **Sichern → Sicherung importieren …** liest eine solche Datei wieder ein. Die Sammlung auf dem Gerät wird **ersetzt**; vorher fragt die App nach.
   Ungültige Dateien werden abgelehnt, und deine bestehenden Daten bleiben dann unverändert.
@@ -74,7 +76,9 @@ Bei jedem Tippen auf **„Gerichte auslosen“** passiert Folgendes (`planner.js
 1. **Anzahl:** Die App wählt vier *verschiedene* Gerichte aus. Hast du weniger Gerichte, zeigt sie alle vorhandenen an und füllt nichts mit Wiederholungen auf.
 2. **Vegetarisch:** Zufällig wird festgelegt, ob 1 oder 2 Gerichte vegetarisch sein sollen. Ist das mit deiner Sammlung nicht möglich, nimmt die App den nächstmöglichen Wert.
 3. **Beilagen:** Die Gerichte werden nacheinander gezogen. Dabei kommen bevorzugt Gerichte mit einer **noch nicht verwendeten Beilage** zum Zug. Die App macht bis zu 60 Versuche (fest begrenzt, keine Endlosschleife) und behält den ersten Vorschlag mit der größtmöglichen Beilagen-Vielfalt.
-4. **Gewichtung:** Innerhalb der erlaubten Kandidaten wird gewichtet zufällig gezogen:
+4. **Fleischart:** Danach meidet die App doppelte Fleischarten (Hackfleisch, Hähnchen, Fisch oder eigene), soweit das ohne doppelte Beilage möglich ist.
+   „Sonstiges“ darf mehrfach vorkommen. Die Beilage hat also Vorrang, die Fleischart kommt an zweiter Stelle.
+5. **Gewichtung:** Innerhalb der erlaubten Kandidaten wird gewichtet zufällig gezogen:
    - *Häufigkeit:* Gewicht = 1 / (1 + Anzahl Kochvorgänge mehr als das am seltensten gekochte Gericht).
      Ein Gericht, das zweimal öfter gekocht wurde als das seltenste, hat also ein Drittel des Gewichts.
    - *Zuletzt gekocht:* Heute gekochte Gerichte erhalten 25 % des Gewichts. Das Gewicht steigt dann gleichmäßig an und ist nach 4 Wochen wieder bei 100 %.

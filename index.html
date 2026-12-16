@@ -60,8 +60,18 @@
         <summary>Beilagen-Kategorien verwalten</summary>
         <p class="muted small">Diese Kategorien stehen beim Bearbeiten eines Gerichts zur Auswahl.</p>
         <ul id="sideList" class="side-list"></ul>
-        <form id="sideForm" class="inline-form">
-          <input id="sideInput" type="text" maxlength="30" placeholder="Neue Beilage, z. B. Couscous" aria-label="Neue Beilage" autocomplete="off">
+        <form class="inline-form cat-form" data-cat="side">
+          <input type="text" maxlength="30" placeholder="Neue Beilage, z. B. Couscous" aria-label="Neue Beilage" autocomplete="off">
+          <button class="btn" type="submit">Hinzufügen</button>
+        </form>
+      </details>
+
+      <details class="panel" id="meatsPanel">
+        <summary>Fleischarten verwalten</summary>
+        <p class="muted small">Gilt für nicht-vegetarische Gerichte. Beim Auslosen wird vermieden, dass eine Fleischart doppelt vorkommt. „Sonstiges“ darf mehrfach vorkommen.</p>
+        <ul id="meatList" class="side-list"></ul>
+        <form class="inline-form cat-form" data-cat="meat">
+          <input type="text" maxlength="30" placeholder="Neue Fleischart, z. B. Schwein" aria-label="Neue Fleischart" autocomplete="off">
           <button class="btn" type="submit">Hinzufügen</button>
         </form>
       </details>
@@ -81,7 +91,7 @@
         <h2>Sammlung sichern</h2>
         <p id="backupSummary" class="muted"></p>
         <button class="btn btn-primary btn-block" data-action="export">Sicherung exportieren</button>
-        <p class="muted small">Erstellt eine Datei (<code>.json</code>) mit allen Gerichten, Beilagen und der Koch-Historie. Auf dem iPhone kannst du sie z. B. in „Dateien“ oder iCloud Drive sichern.</p>
+        <p class="muted small">Erstellt eine Datei (<code>.json</code>) mit allen Gerichten und allen ihren Angaben (inklusive Notizen und Links), den Beilagen, Fleischarten und der Koch-Historie. Auf dem iPhone kannst du sie z. B. in „Dateien“ oder iCloud Drive sichern.</p>
         <p id="lastExport" class="muted small"></p>
       </div>
       <div class="panel">
@@ -122,7 +132,7 @@
 
       <label class="field">
         <span>Name *</span>
-        <input id="fName" name="name" type="text" maxlength="80" required autocomplete="off" placeholder="z. B. Gemüse-Curry">
+        <input id="fName" name="name" type="text" maxlength="120" required autocomplete="off" placeholder="z. B. Gemüse-Curry">
         <small id="fNameError" class="error" hidden>Bitte gib einen Namen ein.</small>
       </label>
 
@@ -130,11 +140,11 @@
         <span>Beilage</span>
         <div class="row">
           <select id="fSide" name="side"></select>
-          <button type="button" class="btn" data-action="toggle-new-side" aria-label="Neue Beilage anlegen">＋ Neu</button>
+          <button type="button" class="btn" data-action="toggle-new-cat" data-cat="side" aria-label="Neue Beilage anlegen">＋ Neu</button>
         </div>
         <div id="newSideRow" class="row" hidden>
-          <input id="fNewSide" type="text" maxlength="30" placeholder="Name der neuen Beilage" autocomplete="off">
-          <button type="button" class="btn" data-action="add-side-inline">Übernehmen</button>
+          <input id="fNewSide" type="text" maxlength="30" placeholder="Name der neuen Beilage" autocomplete="off" data-cat="side">
+          <button type="button" class="btn" data-action="add-cat-inline" data-cat="side">Übernehmen</button>
         </div>
       </div>
 
@@ -146,14 +156,26 @@
         </div>
       </fieldset>
 
+      <div class="field" id="meatField">
+        <span>Fleischart</span>
+        <div class="row">
+          <select id="fMeat" name="meat"></select>
+          <button type="button" class="btn" data-action="toggle-new-cat" data-cat="meat" aria-label="Neue Fleischart anlegen">＋ Neu</button>
+        </div>
+        <div id="newMeatRow" class="row" hidden>
+          <input id="fNewMeat" type="text" maxlength="30" placeholder="Name der neuen Fleischart" autocomplete="off" data-cat="meat">
+          <button type="button" class="btn" data-action="add-cat-inline" data-cat="meat">Übernehmen</button>
+        </div>
+      </div>
+
       <label class="field">
         <span>Zutaten / Beschreibung <em>(optional)</em></span>
-        <textarea id="fDesc" name="description" rows="3" maxlength="1000"></textarea>
+        <textarea id="fDesc" name="description" rows="3" maxlength="10000"></textarea>
       </label>
 
       <label class="field">
-        <span>Notiz <em>(optional)</em></span>
-        <textarea id="fNote" name="note" rows="2" maxlength="500"></textarea>
+        <span>Notiz <em>(optional, Links werden anklickbar)</em></span>
+        <textarea id="fNote" name="note" rows="3" maxlength="10000"></textarea>
       </label>
 
       <div id="historyBox" class="panel" hidden>

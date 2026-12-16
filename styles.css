@@ -308,3 +308,6 @@ body.no-drawbar .toast { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bott
 }
 
 [hidden] { display: none !important; }
+
+/* Links in Beschreibung/Notiz */
+.card-desc a, .card-note a { color: var(--primary); word-break: break-all; text-decoration: underline; }

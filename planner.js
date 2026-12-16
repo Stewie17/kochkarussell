@@ -130,14 +130,28 @@
     const sidesInCollection = new Set(list.map(d => d.side || 'Sonstiges'));
     const maxDistinct = Math.min(n, sidesInCollection.size);
 
-    let { best, bestDistinct } = pickSet(vegCount);
+    // Regel 5 (nachrangig zur Beilage): dieselbe Fleischart nicht doppelt,
+    // soweit möglich. Die "neutrale" Fleischart (Sonstiges) darf mehrfach vorkommen.
+    const neutralMeat = opts.neutralMeat || 'Sonstiges';
+    const meatKey = (d) => {
+      if (d.vegetarian) return null;
+      const m = d.meat || neutralMeat;
+      return m === neutralMeat ? null : m;
+    };
+    // Besser = mehr verschiedene Beilagen, bei Gleichstand weniger doppelte Fleischarten.
+    const better = (a, b) => a.bestDistinct > b.bestDistinct ||
+      (a.bestDistinct === b.bestDistinct && a.meatDupes < b.meatDupes);
+    const optimal = (r) => r.bestDistinct >= maxDistinct && r.meatDupes === 0;
+
+    let result = pickSet(vegCount);
     // Lässt sich mit der anderen erlaubten Anzahl (1 statt 2 oder umgekehrt)
-    // mehr Beilagen-Vielfalt erreichen, werden so beide Regeln erfüllt.
+    // ein besseres Ergebnis erreichen, werden so mehr Regeln gleichzeitig erfüllt.
     const alt = vegCount === VEG_MIN ? VEG_MAX : vegCount === VEG_MAX ? VEG_MIN : null;
-    if (bestDistinct < maxDistinct && alt !== null && alt >= lo && alt <= hi) {
+    if (!optimal(result) && alt !== null && alt >= lo && alt <= hi) {
       const other = pickSet(alt);
-      if (other.bestDistinct > bestDistinct) ({ best, bestDistinct } = other);
+      if (better(other, result)) result = other;
     }
+    const { best, bestDistinct } = result;
 
     if (bestDistinct < n) {
       if (sidesInCollection.size < n) {
@@ -159,11 +173,25 @@
       }
     }
 
+    if (result.meatDupes > 0 && best) {
+      const seen = new Set();
+      const doubled = new Set();
+      best.forEach(d => { const k = meatKey(d); if (k) { if (seen.has(k)) doubled.add(k); seen.add(k); } });
+      const available = new Set(list.map(meatKey).filter(Boolean));
+      const missing = (opts.allMeats || []).filter(m => m !== neutralMeat && !available.has(m));
+      notes.push({
+        type: 'meat',
+        text: `Die Fleischart ${[...doubled].join(', ')} kommt mehrfach vor. Zusammen mit verschiedenen Beilagen ließ sich das mit deiner Sammlung nicht vermeiden. ` +
+          (missing.length
+            ? `Ergänze Gerichte mit anderen Fleischarten, zum Beispiel ${missing.slice(0, 3).join(', ')}.`
+            : 'Ergänze Gerichte mit anderen Fleischarten oder Beilagen.')
+      });
+    }
+
     return { ids: best ? best.map(d => d.id) : [], notes };
 
     function pickSet(vegCount) {
-      let best = null;
-      let bestDistinct = -1;
+      let r = { best: null, bestDistinct: -1, meatDupes: Infinity };
 
       for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         const slots = shuffle(
@@ -173,30 +201,37 @@
         const chosen = [];
         const chosenIds = new Set();
         const usedSides = new Map();
+        const usedMeats = new Set();
+        let meatDupes = 0;
 
         for (const wantVeg of slots) {
           const pool = (wantVeg ? veg : meat).filter(d => !chosenIds.has(d.id));
           if (pool.length === 0) break; // kann wegen lo/hi nicht passieren – nur Absicherung
+          // 1. Vorrang: neue Beilage.
           let candidates = pool.filter(d => !usedSides.has(d.side || 'Sonstiges'));
           if (candidates.length === 0) {
             // Keine neue Beilage möglich: die bisher am seltensten genutzte wählen.
             const minUse = Math.min(...pool.map(d => usedSides.get(d.side || 'Sonstiges')));
             candidates = pool.filter(d => usedSides.get(d.side || 'Sonstiges') === minUse);
           }
+          // 2. Danach: noch nicht verwendete Fleischart (falls möglich).
+          const freshMeat = candidates.filter(d => { const k = meatKey(d); return !k || !usedMeats.has(k); });
+          if (freshMeat.length) candidates = freshMeat;
+
           const pick = weightedPick(candidates, candidates.map(d => w.get(d.id)), rnd);
           chosen.push(pick);
           chosenIds.add(pick.id);
           const side = pick.side || 'Sonstiges';
           usedSides.set(side, (usedSides.get(side) || 0) + 1);
+          const k = meatKey(pick);
+          if (k) { if (usedMeats.has(k)) meatDupes++; usedMeats.add(k); }
         }
 
-        if (usedSides.size > bestDistinct) {
-          best = chosen;
-          bestDistinct = usedSides.size;
-        }
-        if (bestDistinct >= maxDistinct) break;
+        const cand = { best: chosen, bestDistinct: usedSides.size, meatDupes };
+        if (better(cand, r)) r = cand;
+        if (optimal(r)) break;
       }
-      return { best, bestDistinct };
+      return r;
     }
   }
 

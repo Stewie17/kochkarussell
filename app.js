@@ -6,29 +6,43 @@
   'use strict';
 
   const DEFAULT_SIDES = ['Kartoffeln', 'Nudeln', 'Reis', 'Brot', 'Sonstiges'];
-  const FALLBACK_SIDE = 'Sonstiges';
-  const EXPORT_FORMAT = 'essensplaner-sicherung';
+  const DEFAULT_MEATS = ['Hackfleisch', 'Hähnchen', 'Fisch', 'Sonstiges'];
+  const FALLBACK = 'Sonstiges';            // feste, nicht löschbare Kategorie
+  const EXPORT_FORMAT = 'essensplaner-sicherung'; // interne Kennung – nicht ändern (alte Sicherungen)
+  const EXPORT_VERSION = 2;
+  const MAX_TEXT = 10000;                  // Zeichen für Beschreibung und Notiz
+
+  // Kategorien (Beilage, Fleischart) – gleich aufgebaut, beide erweiterbar.
+  const CATS = {
+    side: { stateKey: 'sides', field: 'side', defaults: DEFAULT_SIDES, label: 'Beilage',
+      list: '#sideList', select: '#fSide', newRow: '#newSideRow', newInput: '#fNewSide' },
+    meat: { stateKey: 'meats', field: 'meat', defaults: DEFAULT_MEATS, label: 'Fleischart',
+      list: '#meatList', select: '#fMeat', newRow: '#newMeatRow', newInput: '#fNewMeat' }
+  };
+
+  const MEAT_ICONS = { 'Hackfleisch': '🥩', 'Hähnchen': '🍗', 'Fisch': '🐟' };
 
   const SAMPLE_DISHES = [
-    ['Spaghetti Bolognese', 'Nudeln', false, 'Hackfleisch, Tomaten, Zwiebeln, Karotte, Parmesan'],
-    ['Käsespätzle', 'Nudeln', true, 'Spätzle, Bergkäse, Röstzwiebeln'],
-    ['Gemüse-Lasagne', 'Nudeln', true, 'Zucchini, Paprika, Tomatensoße, Béchamel'],
-    ['Gemüse-Curry mit Kichererbsen', 'Reis', true, 'Kichererbsen, Kokosmilch, Spinat, Currypaste'],
-    ['Hähnchen-Geschnetzeltes', 'Reis', false, 'Hähnchenbrust, Champignons, Sahnesoße'],
-    ['Chili con Carne', 'Reis', false, 'Hackfleisch, Kidneybohnen, Mais, Paprika'],
-    ['Linsen-Dal', 'Reis', true, 'Rote Linsen, Tomaten, Ingwer, Kreuzkümmel'],
-    ['Ofenkartoffeln mit Kräuterquark', 'Kartoffeln', true, 'Kartoffeln, Quark, Schnittlauch, Petersilie'],
-    ['Frikadellen mit Kartoffelpüree', 'Kartoffeln', false, 'Hackfleisch, Kartoffeln, Milch, Butter'],
-    ['Lachs mit Dillkartoffeln', 'Kartoffeln', false, 'Lachsfilet, Kartoffeln, Dill, Zitrone'],
-    ['Tomatensuppe mit Brot', 'Brot', true, 'Tomaten, Zwiebeln, Basilikum, Baguette'],
-    ['Shakshuka', 'Brot', true, 'Eier, Tomaten, Paprika, Fladenbrot'],
-    ['Flammkuchen', 'Brot', false, 'Schmand, Speck, Zwiebeln'],
-    ['Pfannkuchen mit Apfelmus', 'Sonstiges', true, 'Mehl, Eier, Milch, Apfelmus']
+    ['Spaghetti Bolognese', 'Nudeln', 'Hackfleisch', 'Hackfleisch, Tomaten, Zwiebeln, Karotte, Parmesan'],
+    ['Käsespätzle', 'Nudeln', null, 'Spätzle, Bergkäse, Röstzwiebeln'],
+    ['Gemüse-Lasagne', 'Nudeln', null, 'Zucchini, Paprika, Tomatensoße, Béchamel'],
+    ['Gemüse-Curry mit Kichererbsen', 'Reis', null, 'Kichererbsen, Kokosmilch, Spinat, Currypaste'],
+    ['Hähnchen-Geschnetzeltes', 'Reis', 'Hähnchen', 'Hähnchenbrust, Champignons, Sahnesoße'],
+    ['Chili con Carne', 'Reis', 'Hackfleisch', 'Hackfleisch, Kidneybohnen, Mais, Paprika'],
+    ['Linsen-Dal', 'Reis', null, 'Rote Linsen, Tomaten, Ingwer, Kreuzkümmel'],
+    ['Ofenkartoffeln mit Kräuterquark', 'Kartoffeln', null, 'Kartoffeln, Quark, Schnittlauch, Petersilie'],
+    ['Frikadellen mit Kartoffelpüree', 'Kartoffeln', 'Hackfleisch', 'Hackfleisch, Kartoffeln, Milch, Butter'],
+    ['Lachs mit Dillkartoffeln', 'Kartoffeln', 'Fisch', 'Lachsfilet, Kartoffeln, Dill, Zitrone'],
+    ['Tomatensuppe mit Brot', 'Brot', null, 'Tomaten, Zwiebeln, Basilikum, Baguette'],
+    ['Shakshuka', 'Brot', null, 'Eier, Tomaten, Paprika, Fladenbrot'],
+    ['Flammkuchen', 'Brot', 'Sonstiges', 'Schmand, Speck, Zwiebeln'],
+    ['Pfannkuchen mit Apfelmus', 'Sonstiges', null, 'Mehl, Eier, Milch, Apfelmus']
   ];
 
   const state = {
     dishes: [],
     sides: DEFAULT_SIDES.slice(),
+    meats: DEFAULT_MEATS.slice(),
     suggestion: null,      // { ids: [], notes: [], createdAt }
     lastExport: null,
     view: 'plan',
@@ -76,33 +90,76 @@
     return `${s.count}× gekocht · zuletzt ${relDate(s.last)}`;
   }
 
+  function meatLabel(meat) {
+    return meat === FALLBACK ? 'Sonstiges Fleisch' : meat;
+  }
+
   function chipsHtml(dish) {
     return `<span class="chip chip-side">🍽️ ${esc(dish.side)}</span>` +
       (dish.vegetarian
         ? '<span class="chip chip-veg">🌱 Vegetarisch</span>'
-        : '<span class="chip chip-meat">🍖 Mit Fleisch/Fisch</span>');
+        : `<span class="chip chip-meat">${MEAT_ICONS[dish.meat] || '🍖'} ${esc(meatLabel(dish.meat))}</span>`);
   }
 
-  function normalizeSide(name) {
+  /** Text mit anklickbaren Links (http/https und www.) als sicheres HTML. */
+  function linkify(text) {
+    const re = /\b(https?:\/\/[^\s<>"]+|www\.[^\s<>"]+)/gi;
+    let html = '';
+    let last = 0;
+    String(text).replace(re, (match, _u, offset) => {
+      // Satzzeichen am Ende gehören meist nicht zum Link.
+      const trimmed = match.replace(/[.,;:!?)\]]+$/, '');
+      html += esc(text.slice(last, offset));
+      const href = /^https?:/i.test(trimmed) ? trimmed : 'https://' + trimmed;
+      html += `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(trimmed)}</a>`;
+      last = offset + trimmed.length;
+      return match;
+    });
+    return html + esc(String(text).slice(last));
+  }
+
+  function normalizeCat(name) {
     return String(name || '').trim().replace(/\s+/g, ' ').slice(0, 30);
   }
 
+  /** Errät die Fleischart aus Name/Beschreibung – nur für ältere Daten ohne Fleischart. */
+  function guessMeat(fields) {
+    const t = (String(fields.name || '') + ' ' + String(fields.description || '')).toLocaleLowerCase('de');
+    if (/hack|bolognese|frikadell|bulette|fleischpflanzerl|köttbullar|chili con carne/.test(t)) return 'Hackfleisch';
+    if (/hähnchen|haehnchen|huhn|hühn|chicken|pute|geflügel/.test(t)) return 'Hähnchen';
+    if (/fisch|lachs|forelle|kabeljau|dorsch|hering|makrele|garnele|shrimp|scampi|thunfisch/.test(t)) return 'Fisch';
+    return FALLBACK;
+  }
+
+  /**
+   * Baut ein vollständiges Gericht. Unbekannte Zusatzfelder bleiben erhalten,
+   * damit beim Export/Import nichts verloren geht.
+   */
   function makeDish(fields) {
+    // cookCount/lastCooked werden aus cookLog berechnet und nicht gespeichert.
+    const { cookCount, lastCooked, ...rest } = fields; // eslint-disable-line no-unused-vars
+    const vegetarian = !!fields.vegetarian;
+    let meat = '';
+    if (!vegetarian) {
+      meat = fields.meat === undefined ? guessMeat(fields) : (normalizeCat(fields.meat) || FALLBACK);
+    }
     return {
+      ...rest,
       id: fields.id || uid(),
-      name: String(fields.name || '').trim().slice(0, 80),
-      side: normalizeSide(fields.side) || FALLBACK_SIDE,
-      vegetarian: !!fields.vegetarian,
-      description: String(fields.description || '').trim().slice(0, 1000),
-      note: String(fields.note || '').trim().slice(0, 500),
+      name: String(fields.name || '').trim().slice(0, 120),
+      side: normalizeCat(fields.side) || FALLBACK,
+      vegetarian,
+      meat,
+      description: String(fields.description || '').trim().slice(0, MAX_TEXT),
+      note: String(fields.note || '').trim().slice(0, MAX_TEXT),
       cookLog: Array.isArray(fields.cookLog) ? fields.cookLog.slice() : [],
       createdAt: fields.createdAt || new Date().toISOString()
     };
   }
 
   function sampleCollection() {
-    return SAMPLE_DISHES.map(([name, side, vegetarian, description]) =>
-      makeDish({ name, side, vegetarian, description }));
+    return SAMPLE_DISHES.map(([name, side, meat, description]) =>
+      makeDish({ name, side, vegetarian: !meat, meat: meat || '', description }));
   }
 
   /* ---------- Statusmeldungen ---------- */
@@ -158,9 +215,10 @@
     }
   }
 
-  async function saveSides() {
-    try { await DB.setMeta('sides', state.sides); }
-    catch (e) { fail('Die Beilagen konnten nicht gespeichert werden.', e); }
+  async function saveCats(type) {
+    const c = CATS[type];
+    try { await DB.setMeta(c.stateKey, state[c.stateKey]); }
+    catch (e) { fail(`Die Liste „${c.label}“ konnte nicht gespeichert werden.`, e); }
   }
 
   async function saveSuggestion() {
@@ -168,15 +226,17 @@
     catch (e) { console.error(e); }
   }
 
-  function ensureSide(name) {
-    const side = normalizeSide(name);
-    if (!side) return null;
-    const existing = state.sides.find(s => s.toLocaleLowerCase('de') === side.toLocaleLowerCase('de'));
+  /** Nimmt eine Kategorie in die Liste auf (falls neu) und liefert die gültige Schreibweise. */
+  function ensureCat(type, name) {
+    const list = state[CATS[type].stateKey];
+    const value = normalizeCat(name);
+    if (!value) return null;
+    const existing = list.find(s => s.toLocaleLowerCase('de') === value.toLocaleLowerCase('de'));
     if (existing) return existing;
     // "Sonstiges" bleibt immer am Ende.
-    const idx = state.sides.indexOf(FALLBACK_SIDE);
-    if (idx === -1) state.sides.push(side); else state.sides.splice(idx, 0, side);
-    return side;
+    const idx = list.indexOf(FALLBACK);
+    if (idx === -1) list.push(value); else list.splice(idx, 0, value);
+    return value;
   }
 
   /* ---------- Koch-Historie ---------- */
@@ -226,7 +286,9 @@
     const previousIds = state.suggestion ? state.suggestion.ids : [];
     let result;
     try {
-      result = Planner.draw(state.dishes, { previousIds, allSides: state.sides });
+      result = Planner.draw(state.dishes, {
+        previousIds, allSides: state.sides, allMeats: state.meats, neutralMeat: FALLBACK
+      });
     } catch (e) {
       fail('Beim Auslosen ist ein Fehler aufgetreten.', e);
       return;
@@ -248,12 +310,13 @@
   function renderAll() {
     renderPlan();
     renderDishes();
-    renderSides();
+    renderCats('side');
+    renderCats('meat');
     renderCooked();
     renderBackup();
   }
 
-  const NOTE_ICONS = { count: '🔢', veg: '🌱', side: '🍽️' };
+  const NOTE_ICONS = { count: '🔢', veg: '🌱', side: '🍽️', meat: '🍖' };
 
   function renderPlan() {
     const s = state.suggestion;
@@ -273,8 +336,8 @@
       <article class="card">
         <div class="card-head"><span class="card-num">${i + 1}</span><h2>${esc(d.name)}</h2></div>
         <div class="chips">${chipsHtml(d)}</div>
-        ${d.description ? `<p class="card-desc">${esc(d.description)}</p>` : ''}
-        ${d.note ? `<p class="card-note">📝 ${esc(d.note)}</p>` : ''}
+        ${d.description ? `<p class="card-desc">${linkify(d.description)}</p>` : ''}
+        ${d.note ? `<p class="card-note">📝 ${linkify(d.note)}</p>` : ''}
         <div class="card-foot">
           <span class="card-stats">${esc(statsText(d))}</span>
           <button class="btn btn-small" data-action="cook" data-id="${esc(d.id)}">✅ Gekocht</button>
@@ -288,7 +351,7 @@
     const all = state.dishes.slice().sort(byName);
     const list = all.filter(d =>
       (f === 'all' || (f === 'veg' ? d.vegetarian : !d.vegetarian)) &&
-      (!q || (d.name + ' ' + d.side + ' ' + d.description + ' ' + d.note).toLocaleLowerCase('de').includes(q)));
+      (!q || (d.name + ' ' + d.side + ' ' + d.meat + ' ' + d.description + ' ' + d.note).toLocaleLowerCase('de').includes(q)));
 
     const vegN = state.dishes.filter(d => d.vegetarian).length;
     $('#dishCount').textContent = `${state.dishes.length} Gerichte, davon ${vegN} vegetarisch` +
@@ -306,14 +369,15 @@
       : `<li class="empty">${state.dishes.length ? 'Keine passenden Gerichte gefunden.' : 'Noch keine Gerichte. Lege oben dein erstes Gericht an.'}</li>`;
   }
 
-  function renderSides() {
+  function renderCats(type) {
+    const c = CATS[type];
     const usage = new Map();
-    state.dishes.forEach(d => usage.set(d.side, (usage.get(d.side) || 0) + 1));
-    $('#sideList').innerHTML = state.sides.map(s => {
+    state.dishes.forEach(d => { if (d[c.field]) usage.set(d[c.field], (usage.get(d[c.field]) || 0) + 1); });
+    $(c.list).innerHTML = state[c.stateKey].map(s => {
       const n = usage.get(s) || 0;
-      const fixed = s === FALLBACK_SIDE;
+      const fixed = s === FALLBACK;
       return `<li class="${fixed ? 'fixed' : ''}">${esc(s)} <span class="count">(${n})</span>${fixed ? '' :
-        `<button class="side-del" data-action="delete-side" data-side="${esc(s)}" aria-label="Beilage ${esc(s)} löschen">×</button>`}</li>`;
+        `<button class="side-del" data-action="delete-cat" data-cat="${type}" data-value="${esc(s)}" aria-label="${c.label} ${esc(s)} löschen">×</button>`}</li>`;
     }).join('');
   }
 
@@ -348,7 +412,7 @@
   function renderBackup() {
     const cooked = state.dishes.reduce((n, d) => n + d.cookLog.length, 0);
     $('#backupSummary').textContent =
-      `Auf diesem Gerät gespeichert: ${state.dishes.length} Gerichte, ${state.sides.length} Beilagen-Kategorien, ${cooked} Koch-Markierungen.`;
+      `Auf diesem Gerät gespeichert: ${state.dishes.length} Gerichte, ${state.sides.length} Beilagen, ${state.meats.length} Fleischarten, ${cooked} Koch-Markierungen.`;
     $('#lastExport').textContent = state.lastExport
       ? `Letzte Sicherung: ${relDate(new Date(state.lastExport))}.`
       : 'Du hast noch keine Sicherung exportiert.';
@@ -369,9 +433,19 @@
 
   /* ---------- Gericht-Dialog ---------- */
 
-  function fillSideSelect(selected) {
-    $('#fSide').innerHTML = state.sides.map(s =>
-      `<option value="${esc(s)}" ${s === selected ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  function fillCatSelect(type, selected) {
+    const c = CATS[type];
+    $(c.select).innerHTML = state[c.stateKey].map(s =>
+      `<option value="${esc(s)}" ${s === selected ? 'selected' : ''}>${esc(type === 'meat' ? meatLabel(s) : s)}</option>`).join('');
+  }
+
+  function isVegChecked() {
+    const r = document.querySelector('#dishForm input[name="veg"]:checked');
+    return !!r && r.value === 'yes';
+  }
+
+  function updateMeatField() {
+    $('#meatField').hidden = isVegChecked();
   }
 
   function fillHistory(dish) {
@@ -390,11 +464,12 @@
     $('#dishDialogTitle').textContent = dish ? 'Gericht bearbeiten' : 'Neues Gericht';
     $('#fName').value = dish ? dish.name : '';
     $('#fNameError').hidden = true;
-    fillSideSelect(dish ? dish.side : state.sides[0]);
-    $('#newSideRow').hidden = true;
-    $('#fNewSide').value = '';
+    fillCatSelect('side', dish ? dish.side : state.sides[0]);
+    fillCatSelect('meat', dish && dish.meat ? dish.meat : FALLBACK);
+    for (const c of Object.values(CATS)) { $(c.newRow).hidden = true; $(c.newInput).value = ''; }
     const veg = dish ? dish.vegetarian : false;
     document.querySelectorAll('#dishForm input[name="veg"]').forEach(r => { r.checked = (r.value === 'yes') === veg; });
+    updateMeatField();
     $('#fDesc').value = dish ? dish.description : '';
     $('#fNote').value = dish ? dish.note : '';
     $('#historyBox').hidden = !dish;
@@ -416,18 +491,23 @@
       $('#fName').focus();
       return;
     }
-    // Eine angefangene, noch nicht übernommene neue Beilage mitnehmen.
-    let side = $('#fSide').value;
-    if (!$('#newSideRow').hidden && normalizeSide($('#fNewSide').value)) {
-      side = ensureSide($('#fNewSide').value);
-      await saveSides();
+    // Eine angefangene, noch nicht übernommene neue Kategorie mitnehmen.
+    const picked = {};
+    for (const [type, c] of Object.entries(CATS)) {
+      picked[type] = $(c.select).value;
+      if (!$(c.newRow).hidden && normalizeCat($(c.newInput).value)) {
+        picked[type] = ensureCat(type, $(c.newInput).value);
+        await saveCats(type);
+      }
     }
+    const vegetarian = isVegChecked();
     const existing = state.editingId ? dishById(state.editingId) : null;
     const dish = makeDish({
       ...(existing || {}),
       name,
-      side,
-      vegetarian: document.querySelector('#dishForm input[name="veg"]:checked').value === 'yes',
+      side: picked.side,
+      vegetarian,
+      meat: vegetarian ? '' : (picked.meat || FALLBACK),
       description: $('#fDesc').value,
       note: $('#fNote').value
     });
@@ -462,40 +542,43 @@
     });
   }
 
-  /* ---------- Beilagen ---------- */
+  /* ---------- Kategorien (Beilagen, Fleischarten) ---------- */
 
-  async function addSide(name) {
-    const clean = normalizeSide(name);
-    if (!clean) { toast('Bitte gib einen Namen für die Beilage ein.', { type: 'error' }); return null; }
-    const before = state.sides.length;
-    const side = ensureSide(clean);
-    if (state.sides.length === before) { toast(`„${side}“ gibt es bereits.`); return side; }
-    await saveSides();
-    renderSides();
-    toast(`Beilage „${side}“ hinzugefügt.`);
-    return side;
+  async function addCat(type, name) {
+    const c = CATS[type];
+    const list = state[c.stateKey];
+    const clean = normalizeCat(name);
+    if (!clean) { toast(`Bitte gib einen Namen für die ${c.label} ein.`, { type: 'error' }); return null; }
+    const before = list.length;
+    const value = ensureCat(type, clean);
+    if (list.length === before) { toast(`„${value}“ gibt es bereits.`); return value; }
+    await saveCats(type);
+    renderCats(type);
+    toast(`${c.label} „${value}“ hinzugefügt.`);
+    return value;
   }
 
-  async function deleteSide(side) {
-    if (side === FALLBACK_SIDE) return;
-    const affected = state.dishes.filter(d => d.side === side);
-    const ok = await confirmBox('Beilage löschen?',
+  async function deleteCat(type, value) {
+    if (value === FALLBACK) return;
+    const c = CATS[type];
+    const affected = state.dishes.filter(d => d[c.field] === value);
+    const ok = await confirmBox(`${c.label} löschen?`,
       affected.length
-        ? `${affected.length} ${affected.length === 1 ? 'Gericht nutzt' : 'Gerichte nutzen'} „${side}“. Sie werden auf „${FALLBACK_SIDE}“ umgestellt.`
-        : `„${side}“ wird aus der Auswahl entfernt.`,
+        ? `${affected.length} ${affected.length === 1 ? 'Gericht nutzt' : 'Gerichte nutzen'} „${value}“. Sie werden auf „${FALLBACK}“ umgestellt.`
+        : `„${value}“ wird aus der Auswahl entfernt.`,
       'Löschen', true);
     if (!ok) return;
     try {
-      affected.forEach(d => { d.side = FALLBACK_SIDE; });
+      affected.forEach(d => { d[c.field] = FALLBACK; });
       if (affected.length) await DB.putDishes(affected);
-      state.sides = state.sides.filter(s => s !== side);
-      if (!state.sides.includes(FALLBACK_SIDE)) state.sides.push(FALLBACK_SIDE);
-      await saveSides();
+      state[c.stateKey] = state[c.stateKey].filter(s => s !== value);
+      if (!state[c.stateKey].includes(FALLBACK)) state[c.stateKey].push(FALLBACK);
+      await saveCats(type);
     } catch (e) {
-      fail('Die Beilage konnte nicht gelöscht werden.', e);
+      fail(`Die ${c.label} konnte nicht gelöscht werden.`, e);
     }
     renderAll();
-    toast(`Beilage „${side}“ gelöscht.`);
+    toast(`${c.label} „${value}“ gelöscht.`);
   }
 
   /* ---------- Export / Import ---------- */
@@ -503,26 +586,48 @@
   function buildExport() {
     return {
       format: EXPORT_FORMAT,
-      version: 1,
+      version: EXPORT_VERSION,
+      app: 'Kochkarussell',
       exportedAt: new Date().toISOString(),
-      sides: state.sides,
+      sides: state.sides.slice(),
+      meats: state.meats.slice(),
+      // Alle Felder jedes Gerichts, dazu zur besseren Lesbarkeit Anzahl und letztes Koch-Datum.
       dishes: state.dishes.map(d => {
         const s = Planner.stats(d);
-        return {
-          id: d.id, name: d.name, side: d.side, vegetarian: d.vegetarian,
-          description: d.description, note: d.note,
-          cookCount: s.count, lastCooked: s.last ? s.last.toISOString() : null,
-          cookLog: d.cookLog, createdAt: d.createdAt
-        };
+        return { ...d, cookCount: s.count, lastCooked: s.last ? s.last.toISOString() : null };
       })
     };
   }
 
+  // Vergleicht zwei Gerichte über alle gespeicherten Felder.
+  function sameDish(a, b) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) {
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) return false;
+    }
+    return true;
+  }
+
+  /** Prüft, ob sich die Sicherung verlustfrei wieder einlesen lässt. Liefert die Namen fehlerhafter Gerichte. */
+  function verifyExport(json) {
+    const parsed = parseImport(json);
+    const byId = new Map(parsed.dishes.map(d => [d.id, d]));
+    return state.dishes.filter(d => !byId.has(d.id) || !sameDish(d, byId.get(d.id))).map(d => d.name);
+  }
+
   async function exportData() {
     const json = JSON.stringify(buildExport(), null, 2);
-    const stamp = new Date().toISOString().slice(0, 10);
+    // Datum und Uhrzeit im Dateinamen: mehrere Sicherungen am selben Tag lassen sich unterscheiden.
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}`;
     const filename = `kochkarussell-sicherung-${stamp}.json`;
     toast('Sicherung wird erstellt …');
+    const broken = verifyExport(json);
+    if (broken.length) {
+      fail(`Achtung: Die Sicherung wäre unvollständig (${broken.slice(0, 3).join(', ')}). Bitte melde diesen Fehler.`);
+      return;
+    }
     try {
       const file = new File([json], filename, { type: 'application/json' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -576,23 +681,39 @@
       let id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
       if (seen.has(id)) id = uid();
       seen.add(id);
+      // Alle Felder übernehmen (auch unbekannte), nur die bekannten werden geprüft.
       dishes.push(makeDish({
-        id, name: raw.name, side: raw.side, vegetarian: raw.vegetarian === true,
-        description: raw.description, note: raw.note, cookLog: log,
+        ...raw,
+        id, vegetarian: raw.vegetarian === true,
+        description: typeof raw.description === 'string' ? raw.description : '',
+        note: typeof raw.note === 'string' ? raw.note : '',
+        cookLog: log,
         createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined
       }));
     }
-    const sides = [];
-    const addUnique = (s) => {
-      const c = normalizeSide(s);
-      if (c && !sides.some(x => x.toLocaleLowerCase('de') === c.toLocaleLowerCase('de'))) sides.push(c);
-    };
-    (Array.isArray(data.sides) ? data.sides : []).forEach(addUnique);
-    dishes.forEach(d => addUnique(d.side));
-    if (!sides.includes(FALLBACK_SIDE)) sides.push(FALLBACK_SIDE);
-    // Gerichte auf die exakte Schreibweise der Kategorie abbilden.
-    dishes.forEach(d => { d.side = sides.find(s => s.toLocaleLowerCase('de') === d.side.toLocaleLowerCase('de')) || FALLBACK_SIDE; });
-    return { dishes, sides, skipped };
+
+    // Kategorien-Listen zusammenstellen und Schreibweisen vereinheitlichen.
+    const lists = {};
+    for (const [type, c] of Object.entries(CATS)) {
+      const list = [];
+      const addUnique = (s) => {
+        const v = normalizeCat(s);
+        if (v && !list.some(x => x.toLocaleLowerCase('de') === v.toLocaleLowerCase('de'))) list.push(v);
+      };
+      // Ältere Sicherungen ohne Fleischarten-Liste: Standardliste verwenden.
+      const fromFile = Array.isArray(data[c.stateKey]) ? data[c.stateKey] : (type === 'meat' ? DEFAULT_MEATS : []);
+      fromFile.forEach(addUnique);
+      dishes.forEach(d => { if (d[c.field]) addUnique(d[c.field]); });
+      const fi = list.indexOf(FALLBACK);
+      if (fi !== -1) list.splice(fi, 1);
+      list.push(FALLBACK);
+      dishes.forEach(d => {
+        if (!d[c.field]) return;
+        d[c.field] = list.find(s => s.toLocaleLowerCase('de') === d[c.field].toLocaleLowerCase('de')) || FALLBACK;
+      });
+      lists[c.stateKey] = list;
+    }
+    return { dishes, sides: lists.sides, meats: lists.meats, skipped };
   }
 
   async function importFile(file) {
@@ -611,13 +732,16 @@
       'Importieren', true);
     if (!ok) { toast('Import abgebrochen. Es wurde nichts geändert.'); return; }
     try {
-      await DB.replaceAll(parsed.dishes, { initialized: true, sides: parsed.sides, suggestion: null, lastExport: state.lastExport });
+      await DB.replaceAll(parsed.dishes, {
+        initialized: true, sides: parsed.sides, meats: parsed.meats, suggestion: null, lastExport: state.lastExport
+      });
     } catch (e) {
       fail('Import fehlgeschlagen: Die Daten konnten nicht gespeichert werden. Deine bisherige Sammlung ist unverändert.', e);
       return;
     }
     state.dishes = parsed.dishes;
     state.sides = parsed.sides;
+    state.meats = parsed.meats;
     state.suggestion = null;
     renderAll();
     toast(`Import erfolgreich: ${parsed.dishes.length} Gerichte übernommen.` +
@@ -631,13 +755,16 @@
     if (!ok) return;
     const dishes = sampleCollection();
     try {
-      await DB.replaceAll(dishes, { initialized: true, sides: DEFAULT_SIDES, suggestion: null, lastExport: state.lastExport });
+      await DB.replaceAll(dishes, {
+        initialized: true, sides: DEFAULT_SIDES, meats: DEFAULT_MEATS, suggestion: null, lastExport: state.lastExport
+      });
     } catch (e) {
       fail('Zurücksetzen fehlgeschlagen.', e);
       return;
     }
     state.dishes = dishes;
     state.sides = DEFAULT_SIDES.slice();
+    state.meats = DEFAULT_MEATS.slice();
     state.suggestion = null;
     renderAll();
     showView('plan');
@@ -725,21 +852,25 @@
         }); break;
         case 'dialog-undo': undoCooked(state.editingId); break;
         case 'dialog-reset-history': resetHistory(state.editingId); break;
-        case 'toggle-new-side': {
-          const row = $('#newSideRow');
+        case 'toggle-new-cat': {
+          const c = CATS[el.dataset.cat];
+          const row = $(c.newRow);
           row.hidden = !row.hidden;
-          if (!row.hidden) $('#fNewSide').focus();
+          if (!row.hidden) $(c.newInput).focus();
           break;
         }
-        case 'add-side-inline':
-          addSide($('#fNewSide').value).then(side => {
-            if (!side) return;
-            fillSideSelect(side);
-            $('#fNewSide').value = '';
-            $('#newSideRow').hidden = true;
+        case 'add-cat-inline': {
+          const type = el.dataset.cat;
+          const c = CATS[type];
+          addCat(type, $(c.newInput).value).then(value => {
+            if (!value) return;
+            fillCatSelect(type, value);
+            $(c.newInput).value = '';
+            $(c.newRow).hidden = true;
           });
           break;
-        case 'delete-side': deleteSide(el.dataset.side); break;
+        }
+        case 'delete-cat': deleteCat(el.dataset.cat, el.dataset.value); break;
         case 'export': exportData(); break;
         case 'reset-all': resetAll(); break;
       }
@@ -748,13 +879,22 @@
     $('#dishForm').addEventListener('submit', (ev) => { ev.preventDefault(); submitDish(); });
     $('#dishDialog').addEventListener('close', () => { state.editingId = null; });
     $('#fName').addEventListener('input', () => { $('#fNameError').hidden = true; });
-    $('#fNewSide').addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); document.querySelector('[data-action="add-side-inline"]').click(); }
+    document.querySelectorAll('#fNewSide, #fNewMeat').forEach(input => {
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          document.querySelector(`[data-action="add-cat-inline"][data-cat="${input.dataset.cat}"]`).click();
+        }
+      });
     });
+    document.querySelectorAll('#dishForm input[name="veg"]').forEach(r => r.addEventListener('change', updateMeatField));
 
-    $('#sideForm').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      if (await addSide($('#sideInput').value)) $('#sideInput').value = '';
+    document.querySelectorAll('.cat-form').forEach(form => {
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const input = form.querySelector('input');
+        if (await addCat(form.dataset.cat, input.value)) input.value = '';
+      });
     });
 
     $('#dishSearch').addEventListener('input', renderDishes);
@@ -780,16 +920,26 @@
     try {
       const initialized = await DB.getMeta('initialized');
       if (!initialized) {
-        await DB.replaceAll(sampleCollection(), { initialized: true, sides: DEFAULT_SIDES });
+        await DB.replaceAll(sampleCollection(), { initialized: true, sides: DEFAULT_SIDES, meats: DEFAULT_MEATS });
       }
-      const [dishes, sides, suggestion, lastExport] = await Promise.all([
-        DB.getAllDishes(), DB.getMeta('sides'), DB.getMeta('suggestion'), DB.getMeta('lastExport')
+      const [dishes, sides, meats, suggestion, lastExport] = await Promise.all([
+        DB.getAllDishes(), DB.getMeta('sides'), DB.getMeta('meats'), DB.getMeta('suggestion'), DB.getMeta('lastExport')
       ]);
+      // Ältere Gerichte ohne Fleischart werden hier einmalig umgestellt (Fleischart erraten).
+      const needsMigration = dishes.some(d => !d.vegetarian && d.meat === undefined);
       state.dishes = dishes.map(d => makeDish(d));
       state.sides = Array.isArray(sides) && sides.length ? sides : DEFAULT_SIDES.slice();
-      // Beilagen, die nur an Gerichten hängen, in die Liste aufnehmen.
-      state.dishes.forEach(d => ensureSide(d.side));
-      if (!state.sides.includes(FALLBACK_SIDE)) state.sides.push(FALLBACK_SIDE);
+      state.meats = Array.isArray(meats) && meats.length ? meats : DEFAULT_MEATS.slice();
+      // Kategorien, die nur an Gerichten hängen, in die Listen aufnehmen und Schreibweise vereinheitlichen.
+      for (const [type, c] of Object.entries(CATS)) {
+        if (!state[c.stateKey].includes(FALLBACK)) state[c.stateKey].push(FALLBACK);
+        state.dishes.forEach(d => { if (d[c.field]) d[c.field] = ensureCat(type, d[c.field]); });
+      }
+      if (needsMigration || meats === undefined) {
+        await DB.putDishes(state.dishes);
+        await DB.setMeta('meats', state.meats);
+        await DB.setMeta('sides', state.sides);
+      }
       state.suggestion = suggestion && Array.isArray(suggestion.ids) ? suggestion : null;
       state.lastExport = lastExport || null;
     } catch (e) {
