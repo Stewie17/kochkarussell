@@ -19,12 +19,17 @@
 <body>
   <header class="topbar">
     <h1 id="viewTitle">Wochenvorschlag</h1>
-    <span id="netPill" class="pill pill-offline" hidden>Offline</span>
+    <div class="pills">
+      <span id="netPill" class="pill pill-offline" hidden>Offline</span>
+      <button id="syncPill" class="pill pill-sync" data-goto="backup" hidden aria-label="Synchronisierungsstatus"></button>
+    </div>
   </header>
 
   <div id="offlineBanner" class="banner" role="status" hidden>
     Du bist offline. Kein Problem: Die App und alle Daten liegen auf deinem Gerät.
   </div>
+
+  <button id="conflictBanner" class="banner banner-btn" data-action="open-conflicts" hidden></button>
 
   <main>
     <!-- Wochenvorschlag -->
@@ -87,6 +92,10 @@
 
     <!-- Sichern -->
     <section id="view-backup" class="view" data-title="Sichern & Wiederherstellen" hidden>
+      <div class="panel" id="syncPanel">
+        <h2>Synchronisierung</h2>
+        <div id="syncBody"><p class="muted small">Wird geladen …</p></div>
+      </div>
       <div class="panel">
         <h2>Sammlung sichern</h2>
         <p id="backupSummary" class="muted"></p>
@@ -210,6 +219,19 @@
     </form>
   </dialog>
 
+  <!-- Konflikte zwischen den iPhones lösen -->
+  <dialog id="conflictDialog" class="sheet">
+    <div class="dialog-body">
+      <h2>Konflikte lösen</h2>
+      <p class="muted small">Diese Gerichte wurden auf beiden iPhones unterschiedlich geändert. Wähle jeweils, welche Version gelten soll.</p>
+      <div id="conflictList"></div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-action="close-conflicts">Später</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite" hidden>
     <span id="toastText"></span>
     <button id="toastAction" class="toast-action" hidden></button>
@@ -217,8 +239,11 @@
 
   <noscript><p class="banner">Bitte aktiviere JavaScript, um das Kochkarussell zu nutzen.</p></noscript>
 
+  <script src="firebase-config.js"></script>
   <script src="db.js"></script>
   <script src="planner.js"></script>
+  <script src="sync-core.js"></script>
   <script src="app.js"></script>
+  <script src="sync-ui.js"></script>
 </body>
 </html>

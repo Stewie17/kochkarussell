@@ -1,0 +1,163 @@
+rules_version = '2';
+
+// Sicherheitsregeln für das Kochkarussell (Cloud Firestore).
+// In der Firebase-Konsole unter Firestore Database → Regeln einfügen und „Veröffentlichen“.
+//
+// Grundsätze
+// - Ohne Anmeldung ist nichts lesbar oder schreibbar.
+// - Gerichte, Koch-Ereignisse und Kategorien eines gemeinsamen Bereichs ("household")
+//   sehen und ändern nur dessen Mitglieder.
+// - Mitglied wird man nur als Ersteller des Bereichs oder mit einem gültigen,
+//   unbenutzten, nicht abgelaufenen Einladungscode – der dabei als benutzt markiert wird.
+// - Gerichte werden nie gelöscht (nur als gelöscht markiert); jede Änderung erhöht die Revision.
+// - Koch-Ereignisse können nur angelegt und als „rückgängig“ markiert werden.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function memberPath(hid) {
+      return /databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid);
+    }
+    function isMember(hid) {
+      return signedIn() && exists(memberPath(hid));
+    }
+    function isMemberAfter(hid) {
+      return signedIn() && existsAfter(memberPath(hid));
+    }
+    // Optionales Textfeld: fehlt, ist null oder ist ein Text mit höchstens max Zeichen.
+    function optText(d, key, max) {
+      return !(key in d) || d[key] == null || (d[key] is string && d[key].size() <= max);
+    }
+    function stringList(v) {
+      return v is list && v.size() <= 200;
+    }
+    // Einladung: gehört zu diesem Bereich, war unbenutzt und gültig und wird jetzt vom Beitretenden verbraucht.
+    function validInvite(code, hid) {
+      let path = /databases/$(database)/documents/invites/$(code);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return before.householdId == hid
+        && before.usedBy == null
+        && before.expiresAt > request.time
+        && after.usedBy == request.auth.uid;
+    }
+    function validDish() {
+      let d = request.resource.data;
+      return d.keys().size() <= 40
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 200
+        && d.deleted is bool
+        && d.rev is int
+        && d.updatedBy == request.auth.uid
+        && d.updatedAt == request.time
+        && (!('vegetarian' in d) || d.vegetarian is bool)
+        && optText(d, 'side', 200)
+        && optText(d, 'meat', 200)
+        && optText(d, 'description', 10000)
+        && optText(d, 'note', 10000)
+        && optText(d, 'createdAt', 40);
+    }
+
+    // Zuordnung Konto → gemeinsamer Bereich (nur der Nutzer selbst, nur für Bereiche, in denen er Mitglied ist).
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['householdId', 'updatedAt'])
+        && request.resource.data.householdId is string
+        && isMemberAfter(request.resource.data.householdId);
+    }
+
+    // Einladungscodes: nur gezielt abrufbar (keine Liste), einmalig, maximal 2 Tage gültig.
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && code.matches('^[A-HJ-NP-Z2-9]{20}$')
+        && request.resource.data.keys().hasOnly(['householdId', 'createdBy', 'createdAt', 'expiresAt', 'usedBy'])
+        && request.resource.data.householdId is string
+        && isMember(request.resource.data.householdId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.usedBy == null
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt <= request.time + duration.value(2, 'd');
+      allow update: if signedIn()
+        && resource.data.usedBy == null
+        && resource.data.expiresAt > request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy', 'usedAt'])
+        && request.resource.data.usedBy == request.auth.uid
+        && request.resource.data.usedAt == request.time
+        && isMemberAfter(resource.data.householdId);
+      allow delete: if isMember(resource.data.householdId);
+    }
+
+    match /households/{hid} {
+      allow get: if isMember(hid);
+      // Anlegen nur zusammen mit dem eigenen Eigentümer-Eintrag.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['createdBy', 'createdAt', 'updatedAt', 'sides', 'meats'])
+        && request.resource.data.createdBy == request.auth.uid
+        && stringList(request.resource.data.sides)
+        && stringList(request.resource.data.meats)
+        && isMemberAfter(hid);
+      // Mitglieder dürfen nur die Kategorielisten ändern.
+      allow update: if isMember(hid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sides', 'meats', 'updatedAt'])
+        && stringList(request.resource.data.sides)
+        && stringList(request.resource.data.meats);
+
+      match /members/{mid} {
+        allow get: if signedIn() && (request.auth.uid == mid || isMember(hid));
+        allow list: if isMember(hid);
+        allow create: if signedIn() && request.auth.uid == mid
+          && request.resource.data.keys().hasOnly(['role', 'email', 'joinedAt', 'invite'])
+          && request.resource.data.joinedAt == request.time
+          && (
+            // Ersteller eines neuen Bereichs
+            (request.resource.data.role == 'owner'
+              && !exists(/databases/$(database)/documents/households/$(hid))
+              && getAfter(/databases/$(database)/documents/households/$(hid)).data.createdBy == request.auth.uid)
+            ||
+            // Beitritt mit Einladungscode
+            (request.resource.data.role == 'member'
+              && request.resource.data.invite is string
+              && validInvite(request.resource.data.invite, hid))
+          );
+        allow delete: if signedIn() && request.auth.uid == mid;
+      }
+
+      match /dishes/{dishId} {
+        allow read: if isMember(hid);
+        allow create: if isMember(hid) && dishId.size() <= 100 && validDish()
+          && request.resource.data.rev == 1;
+        allow update: if isMember(hid) && validDish()
+          && request.resource.data.rev == resource.data.rev + 1;
+        allow delete: if false;
+      }
+
+      match /cookEvents/{eventId} {
+        allow read: if isMember(hid);
+        allow create: if isMember(hid) && eventId.size() <= 100
+          && request.resource.data.keys().hasOnly(['dishId', 'at', 'by', 'device', 'undone', 'createdAt'])
+          && request.resource.data.dishId is string && request.resource.data.dishId.size() <= 100
+          && request.resource.data.at is string && request.resource.data.at.size() <= 40
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.device is string && request.resource.data.device.size() <= 100
+          && request.resource.data.undone == false
+          && request.resource.data.createdAt == request.time;
+        allow update: if isMember(hid)
+          && resource.data.undone == false
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['undone', 'undoneAt', 'undoneBy'])
+          && request.resource.data.undone == true
+          && request.resource.data.undoneBy == request.auth.uid
+          && request.resource.data.undoneAt == request.time;
+        allow delete: if false;
+      }
+    }
+
+    // Alles andere ist gesperrt.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

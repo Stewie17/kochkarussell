@@ -1,7 +1,7 @@
 # Kochkarussell
 
 Eine kleine, deutschsprachige Web-App (PWA), die auf Knopfdruck **vier Gerichte für die Woche** auslost.
-Ohne Konto, ohne Server-Datenbank, ohne Tracking. Alle Daten bleiben auf deinem iPhone.
+Ohne Tracking. Alle Daten liegen auf deinem iPhone; auf Wunsch lassen sie sich kostenlos zwischen zwei iPhones synchronisieren (siehe Abschnitt 5).
 
 ## Dateien
 
@@ -11,11 +11,17 @@ Ohne Konto, ohne Server-Datenbank, ohne Tracking. Alle Daten bleiben auf deinem 
 | `styles.css` | Gestaltung, für iPhone optimiert, mit Dunkelmodus |
 | `app.js` | Bedienung, Gerichte verwalten, Koch-Historie, Export/Import |
 | `planner.js` | Auslosung und Gewichtung (reine Logik) |
-| `db.js` | Lokale Speicherung mit IndexedDB |
+| `db.js` | Lokale Speicherung mit IndexedDB (inkl. Warteschlange für die Synchronisierung) |
+| `sync-core.js` | Synchronisierung: Warteschlange, Zusammenführen, Konflikterkennung |
+| `sync-firebase.js` | Anbindung an Firebase (Anmeldung, Datenbank, Einladungen) |
+| `sync-ui.js` | Oberfläche der Synchronisierung (Status, Anmeldung, Einladen, Konflikte) |
+| `firebase-config.js` | Öffentliche Firebase-Konfiguration (leer = ohne Synchronisierung) |
+| `firestore.rules` | Sicherheitsregeln für die Datenbank (in die Firebase-Konsole einfügen) |
+| `SYNC-EINRICHTUNG.md` | Schritt-für-Schritt-Anleitung für die Synchronisierung |
 | `sw.js` | Service Worker für den Offline-Betrieb |
 | `manifest.webmanifest`, `icons/` | PWA-Konfiguration und App-Symbole |
 
-Es gibt keinen Build-Schritt und keine Abhängigkeiten. Die Dateien werden so, wie sie sind, ausgeliefert.
+Es gibt keinen Build-Schritt. Die Dateien werden so, wie sie sind, ausgeliefert. Nur für die (optionale) Synchronisierung lädt die App die offizielle Firebase-Bibliothek von Google nach.
 
 ## 1. Die App ins Internet stellen (einmalig)
 
@@ -72,6 +78,11 @@ Danach <http://localhost:8080> öffnen (auf `localhost` funktioniert auch der Of
   Ungültige Dateien werden abgelehnt, und deine bestehenden Daten bleiben dann unverändert.
 - Exportiere gelegentlich eine Sicherung, zum Beispiel bevor du das iPhone wechselst oder die App löschst.
   Wenn du das Symbol vom Home-Bildschirm löschst, werden auch die Daten gelöscht.
+
+## 5. Zwei iPhones synchronisieren (optional, kostenlos)
+
+Mit einem kostenlosen Firebase-Projekt teilen zwei iPhones dieselbe Sammlung, inklusive Koch-Historie, und das auch offline.
+Die vollständige Anleitung mit Einrichtung, Einladung des zweiten iPhones und Erklärung von Konflikten steht in **[SYNC-EINRICHTUNG.md](SYNC-EINRICHTUNG.md)**.
 
 ## Wie die Auslosung funktioniert
 

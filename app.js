@@ -205,14 +205,30 @@
 
   /* ---------- Speichern ---------- */
 
-  async function saveDish(dish) {
+  const snapshot = (d) => (d ? JSON.parse(JSON.stringify(d)) : null);
+
+  /**
+   * Speichert ein Gericht lokal. prev = Stand vor der Änderung (null bei neuen Gerichten);
+   * daraus ermittelt die Synchronisierung, was sich geändert hat.
+   */
+  async function saveDish(dish, prev) {
     try {
       await DB.putDish(dish);
-      return true;
     } catch (e) {
       fail('Speichern fehlgeschlagen. Bitte versuche es erneut.', e);
       return false;
     }
+    try {
+      await sync.recordDish(prev, dish);
+    } catch (e) {
+      fail('Die Änderung ist gespeichert, konnte aber nicht für die Synchronisierung vorgemerkt werden.', e);
+    }
+    return true;
+  }
+
+  /** Kategorie-Änderung für die Synchronisierung vormerken. */
+  function recordCat(type, action, value) {
+    sync.recordCat(type, action, value).catch(e => console.error(e));
   }
 
   async function saveCats(type) {
@@ -244,8 +260,9 @@
   async function markCooked(id) {
     const dish = dishById(id);
     if (!dish) return;
+    const prev = snapshot(dish);
     dish.cookLog.push(new Date().toISOString());
-    if (!(await saveDish(dish))) { dish.cookLog.pop(); return; }
+    if (!(await saveDish(dish, prev))) { dish.cookLog.pop(); return; }
     renderAll();
     toast(`„${dish.name}“ als gekocht markiert.`, {
       actionLabel: 'Rückgängig',
@@ -257,10 +274,11 @@
     const dish = dishById(id);
     if (!dish || dish.cookLog.length === 0) return;
     // Jüngsten Eintrag entfernen.
+    const prev = snapshot(dish);
     let latest = 0;
     dish.cookLog.forEach((iso, i) => { if (Date.parse(iso) >= Date.parse(dish.cookLog[latest])) latest = i; });
     const [removed] = dish.cookLog.splice(latest, 1);
-    if (!(await saveDish(dish))) { dish.cookLog.splice(latest, 0, removed); return; }
+    if (!(await saveDish(dish, prev))) { dish.cookLog.splice(latest, 0, removed); return; }
     renderAll();
     if (state.editingId === id) fillHistory(dish);
     toast(quiet ? 'Markierung zurückgenommen.' : `Letzte Markierung für „${dish.name}“ zurückgenommen.`);
@@ -272,9 +290,10 @@
     const ok = await confirmBox('Historie zurücksetzen?',
       `Alle ${dish.cookLog.length} Koch-Markierungen für „${dish.name}“ werden gelöscht.`, 'Zurücksetzen', true);
     if (!ok) return;
+    const prev = snapshot(dish);
     const before = dish.cookLog;
     dish.cookLog = [];
-    if (!(await saveDish(dish))) { dish.cookLog = before; return; }
+    if (!(await saveDish(dish, prev))) { dish.cookLog = before; return; }
     renderAll();
     if (state.editingId === id) fillHistory(dish);
     toast('Koch-Historie zurückgesetzt.');
@@ -496,8 +515,10 @@
     for (const [type, c] of Object.entries(CATS)) {
       picked[type] = $(c.select).value;
       if (!$(c.newRow).hidden && normalizeCat($(c.newInput).value)) {
+        const before = state[c.stateKey].length;
         picked[type] = ensureCat(type, $(c.newInput).value);
         await saveCats(type);
+        if (state[c.stateKey].length !== before) recordCat(type, 'add', picked[type]);
       }
     }
     const vegetarian = isVegChecked();
@@ -512,7 +533,7 @@
       note: $('#fNote').value
     });
     const dupe = state.dishes.find(d => d.id !== dish.id && d.name.toLocaleLowerCase('de') === dish.name.toLocaleLowerCase('de'));
-    if (!(await saveDish(dish))) return;
+    if (!(await saveDish(dish, snapshot(existing)))) return;
     if (existing) Object.assign(existing, dish); else state.dishes.push(dish);
     closeDishDialog();
     renderAll();
@@ -531,13 +552,14 @@
       fail('Löschen fehlgeschlagen.', e);
       return;
     }
+    sync.recordDelete(dish).catch(e => console.error(e));
     state.dishes = state.dishes.filter(d => d.id !== id);
     closeDishDialog();
     renderAll();
     toast(`„${dish.name}“ gelöscht.`, {
       actionLabel: 'Rückgängig',
       onAction: async () => {
-        if (await saveDish(dish)) { state.dishes.push(dish); renderAll(); toast('Gericht wiederhergestellt.'); }
+        if (await saveDish(dish, null)) { state.dishes.push(dish); renderAll(); toast('Gericht wiederhergestellt.'); }
       }
     });
   }
@@ -553,6 +575,7 @@
     const value = ensureCat(type, clean);
     if (list.length === before) { toast(`„${value}“ gibt es bereits.`); return value; }
     await saveCats(type);
+    recordCat(type, 'add', value);
     renderCats(type);
     toast(`${c.label} „${value}“ hinzugefügt.`);
     return value;
@@ -569,11 +592,14 @@
       'Löschen', true);
     if (!ok) return;
     try {
+      const prevs = affected.map(snapshot);
       affected.forEach(d => { d[c.field] = FALLBACK; });
       if (affected.length) await DB.putDishes(affected);
+      for (let i = 0; i < affected.length; i++) await sync.recordDish(prevs[i], affected[i]);
       state[c.stateKey] = state[c.stateKey].filter(s => s !== value);
       if (!state[c.stateKey].includes(FALLBACK)) state[c.stateKey].push(FALLBACK);
       await saveCats(type);
+      recordCat(type, 'remove', value);
     } catch (e) {
       fail(`Die ${c.label} konnte nicht gelöscht werden.`, e);
     }
@@ -716,6 +742,26 @@
     return { dishes, sides: lists.sides, meats: lists.meats, skipped };
   }
 
+  /**
+   * Bei aktiver Synchronisierung: Ersetzen der ganzen Sammlung (Import, Zurücksetzen)
+   * als einzelne Änderungen vormerken, damit es auch auf dem anderen iPhone ankommt.
+   */
+  async function recordReplacement(oldDishes, newDishes, newLists) {
+    if (!sync.active) return;
+    const newIds = new Set(newDishes.map(d => d.id));
+    const oldById = new Map(oldDishes.map(d => [d.id, d]));
+    for (const d of oldDishes) if (!newIds.has(d.id)) await sync.recordDelete(d);
+    for (const d of newDishes) await sync.recordDish(snapshot(oldById.get(d.id)), d);
+    for (const [type, c] of Object.entries(CATS)) {
+      const before = state[c.stateKey];
+      const after = newLists[c.stateKey];
+      for (const v of after) if (!before.includes(v)) await sync.recordCat(type, 'add', v);
+      for (const v of before) if (!after.includes(v)) await sync.recordCat(type, 'remove', v);
+    }
+  }
+
+  const sharedHint = () => (sync.active ? ' Die Synchronisierung ist aktiv: Das gilt auch für das andere iPhone.' : '');
+
   async function importFile(file) {
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) { fail('Die Datei ist zu groß für eine Kochkarussell-Sicherung.'); return; }
@@ -728,7 +774,7 @@
       return;
     }
     const ok = await confirmBox('Sicherung importieren?',
-      `Die Datei enthält ${parsed.dishes.length} Gerichte. Deine aktuelle Sammlung (${state.dishes.length} Gerichte) wird dadurch ersetzt.`,
+      `Die Datei enthält ${parsed.dishes.length} Gerichte. Deine aktuelle Sammlung (${state.dishes.length} Gerichte) wird dadurch ersetzt.` + sharedHint(),
       'Importieren', true);
     if (!ok) { toast('Import abgebrochen. Es wurde nichts geändert.'); return; }
     try {
@@ -739,6 +785,7 @@
       fail('Import fehlgeschlagen: Die Daten konnten nicht gespeichert werden. Deine bisherige Sammlung ist unverändert.', e);
       return;
     }
+    await recordReplacement(state.dishes, parsed.dishes, parsed).catch(e => console.error(e));
     state.dishes = parsed.dishes;
     state.sides = parsed.sides;
     state.meats = parsed.meats;
@@ -750,7 +797,7 @@
 
   async function resetAll() {
     const ok = await confirmBox('Alles zurücksetzen?',
-      'Alle Gerichte, Beilagen und die gesamte Koch-Historie auf diesem Gerät werden gelöscht und durch die Beispiel-Sammlung ersetzt. Exportiere vorher eine Sicherung, wenn du deine Daten behalten möchtest.',
+      'Alle Gerichte, Beilagen und die gesamte Koch-Historie auf diesem Gerät werden gelöscht und durch die Beispiel-Sammlung ersetzt. Exportiere vorher eine Sicherung, wenn du deine Daten behalten möchtest.' + sharedHint(),
       'Alles löschen', true);
     if (!ok) return;
     const dishes = sampleCollection();
@@ -762,6 +809,7 @@
       fail('Zurücksetzen fehlgeschlagen.', e);
       return;
     }
+    await recordReplacement(state.dishes, dishes, { sides: DEFAULT_SIDES, meats: DEFAULT_MEATS }).catch(e => console.error(e));
     state.dishes = dishes;
     state.sides = DEFAULT_SIDES.slice();
     state.meats = DEFAULT_MEATS.slice();
@@ -835,7 +883,7 @@
 
   /** Während ein Dialog offen ist, nicht neu laden – sonst gingen Eingaben verloren. */
   function isBusy() {
-    return $('#dishDialog').open || $('#confirmDialog').open;
+    return $('#dishDialog').open || $('#confirmDialog').open || $('#conflictDialog').open;
   }
 
   function applyUpdate() {
@@ -997,6 +1045,7 @@
       }
       state.suggestion = suggestion && Array.isArray(suggestion.ids) ? suggestion : null;
       state.lastExport = lastExport || null;
+      await sync.load();
     } catch (e) {
       fail('Die lokalen Daten konnten nicht geladen werden. ' + (e && e.message ? e.message : ''), e);
     }
@@ -1005,9 +1054,42 @@
       navigator.storage.persist().catch(() => {}).finally(updateOfflineInfo);
     }
     registerServiceWorker();
+    window.KK.ready = true;
+    window.dispatchEvent(new CustomEvent('kk-ready'));
   }
 
-  // Für Tests in der Browser-Konsole.
+  /* ---------- Synchronisierung: Anbindung ---------- */
+
+  let reloadTimer = null;
+  /** Lokale Daten neu einlesen, nachdem die Synchronisierung etwas geändert hat. */
+  function reloadFromDb() {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(async () => {
+      try {
+        const [dishes, sides, meats] = await Promise.all([DB.getAllDishes(), DB.getMeta('sides'), DB.getMeta('meats')]);
+        state.dishes = dishes.map(d => makeDish(d));
+        if (Array.isArray(sides) && sides.length) state.sides = sides;
+        if (Array.isArray(meats) && meats.length) state.meats = meats;
+        for (const c of Object.values(CATS)) {
+          if (!state[c.stateKey].includes(FALLBACK)) state[c.stateKey].push(FALLBACK);
+        }
+        renderAll();
+      } catch (e) {
+        console.error(e);
+      }
+    }, 150);
+  }
+
+  const sync = new SyncCore.Engine(DB.syncStore, {
+    onLocalChange: reloadFromDb,
+    onStatus: (status) => window.dispatchEvent(new CustomEvent('kk-sync-status', { detail: status }))
+  });
+
+  // Schnittstelle für sync-ui.js (und Tests in der Browser-Konsole).
+  window.KK = {
+    state, sync, reloadFromDb, renderAll, toast, fail, confirmBox, esc, relDate, showView,
+    exportData, buildExport, sampleCollection, CATS, FALLBACK, DEFAULT_SIDES, DEFAULT_MEATS
+  };
   window.__essensplaner = { state, parseImport, buildExport };
 
   init();

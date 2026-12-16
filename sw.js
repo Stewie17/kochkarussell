@@ -2,7 +2,7 @@
  * Service Worker: speichert alle App-Dateien im Cache, damit die App offline startet.
  * Nach Änderungen an App-Dateien CACHE_VERSION erhöhen, damit Geräte die neue Version laden.
  */
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v6';
 const CACHE_NAME = 'essensplaner-' + CACHE_VERSION;
 
 // Die App fragt hierüber die aktive Version ab (Anzeige unter „Sichern“).
@@ -12,6 +12,10 @@ self.addEventListener('message', (event) => {
   }
 });
 
+// Firebase-Bibliothek (feste Version, ändert sich nie) → nach dem ersten Laden auch offline verfügbar.
+const SDK_CACHE = 'kochkarussell-firebase-sdk';
+const SDK_PREFIX = 'https://www.gstatic.com/firebasejs/';
+
 const APP_FILES = [
   './',
   './index.html',
@@ -19,6 +23,10 @@ const APP_FILES = [
   './app.js',
   './db.js',
   './planner.js',
+  './sync-core.js',
+  './sync-ui.js',
+  './sync-firebase.js',
+  './firebase-config.js',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
@@ -47,6 +55,16 @@ self.addEventListener('activate', (event) => {
 // Cache zuerst, dann Netzwerk. Seitenaufrufe fallen offline auf index.html zurück.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  if (req.method === 'GET' && req.url.startsWith(SDK_PREFIX)) {
+    event.respondWith(
+      caches.open(SDK_CACHE).then(cache => cache.match(req).then(cached => cached || fetch(req).then(res => {
+        if (res.ok) cache.put(req, res.clone());
+        return res;
+      })))
+    );
+    return;
+  }
+  // Alles andere von fremden Servern (Anmeldung, Datenbank) geht direkt ans Netz.
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
 
   if (req.mode === 'navigate') {
