@@ -20,6 +20,9 @@
   let busy = false;
   let formError = '';
   let backupInfo = null;      // gespeicherte Daten von vor der Synchronisierung
+  let members = null;         // verbundene Konten [{ uid, email, role }] oder null (noch unbekannt)
+  let membersHid = null;
+  let membersUnsub = null;
 
   const FIELD_LABELS = {
     name: 'Name', side: 'Beilage', vegetarian: 'Vegetarisch', meat: 'Fleischart',
@@ -59,6 +62,35 @@
       try { foundHousehold = await fb.findHousehold(u.uid); } catch (e) { foundHousehold = null; }
     }
     render();
+  }
+
+  /** Mitgliederliste beobachten, solange dieses iPhone verbunden und angemeldet ist. */
+  function updateMembersWatch() {
+    const want = fb && user && sync.active && sync.meta.uid === user.uid ? sync.meta.householdId : null;
+    if (want === membersHid) return;
+    if (membersUnsub) { try { membersUnsub(); } catch (e) { /* ignorieren */ } }
+    membersUnsub = null;
+    members = null;
+    membersHid = want;
+    if (want) {
+      membersUnsub = fb.watchMembers(want, (list) => {
+        if (membersHid !== want) return;
+        members = list;
+        render();
+      });
+    }
+  }
+
+  function membersHtml() {
+    if (!members) return '<span class="muted">wird geladen …</span>';
+    const rows = members.map(m => {
+      const me = user && m.uid === user.uid;
+      const label = esc(m.email || 'unbekannt') + (me ? ' <span class="muted">(dieses iPhone)</span>' : '');
+      return `<li>${m.role === 'owner' ? '👑' : '📱'} ${label}</li>`;
+    }).join('');
+    const hint = members.length < 2
+      ? '<li class="muted">Noch kein zweites Konto – tippe auf „Zweites iPhone einladen“.</li>' : '';
+    return `<ul class="member-list">${rows}${hint}</ul>`;
   }
 
   /* ---------- Aktionen ---------- */
@@ -242,6 +274,9 @@
       ['Ausstehend', s.pending ? `${s.pending} Änderung${s.pending > 1 ? 'en' : ''} noch nicht übertragen` : 'Alles übertragen'],
       ['Zuletzt synchronisiert', esc(lastSyncText(s.lastSyncAt))]
     ];
+    if (fbState === 'ready' && user && sync.meta && sync.meta.uid === user.uid) {
+      rows.push([`Verbundene Konten${members ? ' (' + members.length + ')' : ''}`, membersHtml()]);
+    }
     if (s.conflicts) rows.push(['Konflikte', `${s.conflicts} – <button class="link-btn" data-action="open-conflicts">jetzt lösen</button>`]);
     if (s.error) rows.push(['Hinweis', esc(s.error)]);
     return '<dl class="sync-status">' + rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('') + '</dl>';
@@ -268,6 +303,7 @@
   }
 
   function render() {
+    updateMembersWatch();
     const s = sync.status();
     renderPill(s);
     renderBanner(s);

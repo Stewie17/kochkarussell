@@ -363,3 +363,7 @@ input[type="email"], input[type="password"] {
 }
 .choice input { margin-top: 4px; flex: none; }
 .choice:has(input:checked) { border-color: var(--primary); }
+
+.member-list { list-style: none; margin: 0; padding: 0; text-align: right; }
+.member-list li { overflow-wrap: anywhere; }
+.member-list li + li { margin-top: 2px; }

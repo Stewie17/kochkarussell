@@ -167,6 +167,19 @@ class FirebaseSync {
     return hid;
   }
 
+  /** Mitglieder des gemeinsamen Bereichs live beobachten (für die Anzeige „Verbundene Konten“). */
+  watchMembers(hid, cb) {
+    const F = this.F;
+    return F.onSnapshot(F.collection(this.db, 'households', hid, 'members'), (snap) => {
+      const list = snap.docs.map(d => {
+        const m = d.data();
+        return { uid: d.id, email: m.email || '', role: m.role || 'member', joinedAt: m.joinedAt ? m.joinedAt.toDate() : null };
+      });
+      list.sort((a, b) => (a.role === 'owner' ? -1 : 0) - (b.role === 'owner' ? -1 : 0) || ((a.joinedAt || 0) - (b.joinedAt || 0)));
+      cb(list);
+    }, () => cb(null));
+  }
+
   /* ---------- Backend für SyncCore.Engine ---------- */
 
   backend(hid, uid) {
