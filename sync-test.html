@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Kochkarussell – Sync-Tests</title>
+<style>
+  body { font: 15px/1.4 -apple-system, system-ui, sans-serif; margin: 20px; }
+  .ok { color: #2e7d32; } .bad { color: #b3261e; font-weight: 600; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Sync-Tests (zwei simulierte iPhones, simulierter Server)</h1>
+<p>Entwicklerwerkzeug, nicht Teil der App. Öffnen über den lokalen Server: <code>/tools/sync-test.html</code></p>
+<pre id="out">läuft …</pre>
+<script src="../sync-core.js"></script>
+<script>
+'use strict';
+const out = [];
+let failed = 0;
+const log = (s, cls) => { out.push(cls ? `<span class="${cls}">${s}</span>` : s); document.getElementById('out').innerHTML = out.join('\n'); };
+const check = (cond, msg) => { if (cond) log('  ✓ ' + msg, 'ok'); else { failed++; log('  ✗ ' + msg, 'bad'); } };
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const clone = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));
+
+/* ---------- Simulierter Server (verhält sich wie die Firestore-Regeln) ---------- */
+class FakeServer {
+  constructor() { this.dishes = new Map(); this.events = new Map(); this.household = null; this.subs = new Set(); this.writes = 0; }
+  notify(kind, payload) { for (const s of this.subs) s.deliver(kind, clone(payload)); }
+}
+
+function fakeBackend(server, uid, dev) {
+  const offlineErr = () => Object.assign(new Error('offline'), { code: 'unavailable' });
+  return {
+    async dishTransaction(id, fn) {
+      await sleep(dev.latency || 5);
+      if (dev.offline) throw offlineErr();
+      const cur = server.dishes.has(id) ? clone(server.dishes.get(id)) : null;
+      const result = fn(cur);
+      if (result.write) {
+        const expected = cur ? cur.rev + 1 : 1;
+        if (result.write.rev !== expected) throw Object.assign(new Error('rev'), { code: 'permission-denied' });
+        server.dishes.set(id, clone(result.write));
+        server.writes++;
+        server.notify('dishes', [{ id, doc: result.write }]);
+      }
+      return { server: cur, result };
+    },
+    async commitBatch(ops) {
+      await sleep(dev.latency || 5);
+      if (dev.offline) throw offlineErr();
+      // Regeln prüfen (atomar: erst alles prüfen, dann schreiben).
+      const ev = new Map(server.events);
+      let hh = clone(server.household);
+      for (const op of ops) {
+        if (op.kind === 'event-create') {
+          if (ev.has(op.event.id)) throw Object.assign(new Error('exists'), { code: 'permission-denied' });
+          ev.set(op.event.id, { dishId: op.event.dishId, at: op.event.at, undone: false, by: uid });
+        } else if (op.kind === 'event-undo') {
+          const e = ev.get(op.eventId);
+          if (!e) throw Object.assign(new Error('missing'), { code: 'not-found' });
+          if (e.undone) throw Object.assign(new Error('undone'), { code: 'permission-denied' });
+          ev.set(op.eventId, { ...e, undone: true });
+        } else if (op.kind === 'cat') {
+          const key = op.cat === 'side' ? 'sides' : 'meats';
+          if (op.action === 'add') { if (!hh[key].includes(op.value)) hh[key].push(op.value); }
+          else hh[key] = hh[key].filter(v => v !== op.value);
+        } else if (op.kind === 'suggestion') {
+          if (!op.suggestion || !Array.isArray(op.suggestion.ids) || typeof op.suggestion.createdAt !== 'string')
+            throw Object.assign(new Error('invalid'), { code: 'permission-denied' });
+          hh.suggestion = clone(op.suggestion);
+        }
+      }
+      const changed = [...ev.entries()].filter(([id, e]) => JSON.stringify(server.events.get(id)) !== JSON.stringify(e));
+      server.events = ev;
+      const hhChanged = JSON.stringify(hh) !== JSON.stringify(server.household);
+      server.household = hh;
+      server.writes++;
+      if (changed.length) server.notify('events', changed.map(([id, e]) => ({ id, ev: e })));
+      if (hhChanged) server.notify('household', hh);
+      if (dev.failAfterCommit) { dev.failAfterCommit = false; throw offlineErr(); } // gespeichert, aber Antwort geht verloren
+    },
+    subscribe(h) {
+      const sub = {
+        deliver(kind, payload) {
+          if (dev.offline) { dev.missed = true; return; }
+          setTimeout(() => {
+            if (kind === 'dishes') h.onDishes(payload, false);
+            else if (kind === 'events') h.onEvents(payload, false);
+            else h.onHousehold(payload, false);
+          }, 1);
+        },
+        full() {
+          sub.deliver('dishes', [...server.dishes.entries()].map(([id, doc]) => ({ id, doc })));
+          sub.deliver('events', [...server.events.entries()].map(([id, ev]) => ({ id, ev })));
+          sub.deliver('household', server.household);
+        }
+      };
+      dev.sub = sub;
+      server.subs.add(sub);
+      sub.full();
+      return () => server.subs.delete(sub);
+    }
+  };
+}
+
+/* ---------- Speicher eines Geräts (wie DB.syncStore, nur im Arbeitsspeicher) ---------- */
+function memStore() {
+  const m = { meta: new Map(), dishes: new Map(), shadow: new Map(), outbox: new Map(), events: new Map() };
+  const g = (map) => async (id) => clone(map.get(id));
+  const p = (map) => async (v) => { map.set(v.id, clone(v)); };
+  const d = (map) => async (id) => { map.delete(id); };
+  return {
+    m,
+    getMeta: async (k) => clone(m.meta.get(k)), setMeta: async (k, v) => { m.meta.set(k, clone(v)); },
+    getDish: g(m.dishes), putDish: p(m.dishes), deleteDish: d(m.dishes), allDishes: async () => clone([...m.dishes.values()]),
+    getShadow: g(m.shadow), putShadow: p(m.shadow), deleteShadow: d(m.shadow),
+    getOp: g(m.outbox), putOp: p(m.outbox), deleteOp: d(m.outbox), allOps: async () => clone([...m.outbox.values()]),
+    countOps: async () => m.outbox.size,
+    getEvent: g(m.events), putEvent: p(m.events), deleteEvent: d(m.events),
+    eventsByDish: async (id) => clone([...m.events.values()].filter(e => e.dishId === id)),
+    clearSync: async () => { m.outbox.clear(); m.shadow.clear(); m.events.clear(); },
+    clearDishes: async () => { m.dishes.clear(); }
+  };
+}
+
+/* ---------- Simuliertes iPhone ---------- */
+function device(name, server) {
+  const store = memStore();
+  const shown = { suggestion: null, fromOther: 0 };
+  const eng = new SyncCore.Engine(store, {
+    onSuggestion: (sg, fromOther) => { shown.suggestion = clone(sg); if (fromOther) shown.fromOther++; }
+  });
+  const origSchedule = SyncCore.Engine.prototype.schedule;
+  eng.schedule = function (delay) { origSchedule.call(this, Math.min(delay === undefined ? 800 : delay, 15)); };
+  const dev = {
+    name, store, eng, shown, offline: false, latency: 5,
+    async draw(ids, at) {
+      const sg = { ids, notes: [{ type: 'veg', text: 'Hinweis ' + name }], createdAt: at || new Date().toISOString() };
+      await store.setMeta('suggestion', sg); shown.suggestion = clone(sg);
+      await eng.recordSuggestion(sg);
+    },
+    suggestionIds: () => { const sg = store.m.meta.get('suggestion'); return sg ? sg.ids.join() : ''; },
+    async start(hid, join) {
+      await eng.load();
+      await eng.activate({ householdId: hid, uid: 'uid-' + name, email: name + '@test' });
+      if (join) await eng.resetLocalForJoin();
+      eng.attach(fakeBackend(server, 'uid-' + name, dev));
+    },
+    goOnline() { dev.offline = false; if (dev.missed) { dev.missed = false; dev.sub.full(); } eng.schedule(0); },
+    dish: (id) => clone(store.m.dishes.get(id)),
+    byName: (n) => [...store.m.dishes.values()].find(x => x.name === n),
+    names: () => [...store.m.dishes.values()].map(x => x.name).sort(),
+    async add(fields) {
+      const d = { id: 'd-' + Math.random().toString(36).slice(2, 9), name: '', side: 'Reis', vegetarian: false, meat: 'Hähnchen',
+        description: '', note: '', cookLog: [], createdAt: new Date().toISOString(), ...fields };
+      await store.putDish(d); await eng.recordDish(null, d); return d.id;
+    },
+    async edit(id, patch) {
+      const prev = clone(store.m.dishes.get(id)); const next = { ...prev, ...patch };
+      await store.putDish(next); await eng.recordDish(prev, next);
+    },
+    async cook(id, at) { const d = dev.dish(id); await dev.edit(id, { cookLog: [...d.cookLog, at || new Date().toISOString()] }); },
+    async uncook(id) {
+      const d = dev.dish(id); const log2 = d.cookLog.slice().sort(); log2.pop(); await dev.edit(id, { cookLog: log2 });
+    },
+    async del(id) { const d = dev.dish(id); await store.deleteDish(id); await eng.recordDelete(d); },
+    async restore(d) { await store.putDish(d); await eng.recordDish(null, d); }
+  };
+  return dev;
+}
+
+async function settle(...devs) {
+  for (let i = 0; i < 300; i++) {
+    await sleep(20);
+    const busy = devs.some(d => !d.offline && (d.eng.pushing || d.store.m.outbox.size > 0));
+    if (!busy) { await sleep(60); if (!devs.some(d => !d.offline && (d.eng.pushing || d.store.m.outbox.size > 0))) return; }
+  }
+  throw new Error('settle timeout');
+}
+
+const sameView = (a, b) => {
+  const norm = (dev) => JSON.stringify([...dev.store.m.dishes.values()].map(d => ({ ...d, cookLog: d.cookLog.slice().sort() })).sort((x, y) => x.id < y.id ? -1 : 1));
+  return norm(a) === norm(b);
+};
+
+/* ---------- Tests ---------- */
+async function setup() {
+  const server = new FakeServer();
+  server.household = { sides: ['Reis', 'Nudeln', 'Kartoffeln', 'Sonstiges'], meats: ['Hackfleisch', 'Hähnchen', 'Fisch', 'Sonstiges'] };
+  const A = device('A', server);
+  const B = device('B', server);
+  // A hat schon eine Sammlung (vor der Synchronisierung angelegt).
+  const pre = [
+    { id: 'd1', name: 'Bolognese', side: 'Nudeln', vegetarian: false, meat: 'Hackfleisch', description: 'lecker', note: 'https://example.com/rezept?a=1&b=2', cookLog: ['2026-11-01T18:00:00.000Z', '2026-12-01T18:00:00.000Z'], createdAt: '2026-01-01T00:00:00.000Z', extra: { tags: ['x'] } },
+    { id: 'd2', name: 'Curry', side: 'Reis', vegetarian: true, meat: '', description: '', note: '', cookLog: [], createdAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'd3', name: 'Lachs', side: 'Kartoffeln', vegetarian: false, meat: 'Fisch', description: '', note: '', cookLog: ['2026-12-10T18:00:00.000Z'], createdAt: '2026-01-01T00:00:00.000Z' }
+  ];
+  for (const d of pre) A.store.m.dishes.set(d.id, clone(d));
+  // B hat Beispielgerichte, die NICHT hochgeladen werden dürfen.
+  B.store.m.dishes.set('s1', { id: 's1', name: 'Beispiel Pizza', side: 'Sonstiges', vegetarian: true, meat: '', cookLog: [] });
+  await A.start('H1');
+  await A.eng.seedFromLocal(pre);
+  await settle(A);
+  await B.start('H1', true);
+  await settle(A, B);
+  return { server, A, B };
+}
+
+async function run() {
+  let { server, A, B } = await setup();
+
+  log('1. Übernahme der Sammlung und Beitritt');
+  check(server.dishes.size === 3, 'Server hat genau die 3 Gerichte von A');
+  check(B.names().join() === 'Bolognese,Curry,Lachs', 'B hat die gemeinsame Sammlung, keine Beispielgerichte');
+  check(B.dish('d1').cookLog.length === 2 && B.dish('d3').cookLog.length === 1, 'Koch-Historie übernommen');
+  check(B.dish('d1').note === 'https://example.com/rezept?a=1&b=2' && B.dish('d1').extra.tags[0] === 'x', 'alle Felder (auch Zusatzfelder) übernommen');
+  check(sameView(A, B), 'A und B identisch');
+  check(A.eng.status().lastSyncAt && B.eng.status().pending === 0, 'Status: letzte Synchronisierung gesetzt, nichts ausstehend');
+
+  log('2. Verschiedene Felder gleichzeitig geändert → automatisch zusammengeführt');
+  A.offline = B.offline = true;
+  await A.edit('d1', { note: 'Notiz von A' });
+  await B.edit('d1', { side: 'Reis' });
+  check(A.eng.status().pending === 1, 'A: 1 Änderung ausstehend (offline)');
+  A.goOnline(); await settle(A); B.goOnline(); await settle(A, B);
+  check(A.dish('d1').note === 'Notiz von A' && A.dish('d1').side === 'Reis', 'A hat beide Änderungen');
+  check(sameView(A, B), 'A und B identisch');
+  check(!Object.keys(A.eng.conflicts).length && !Object.keys(B.eng.conflicts).length, 'kein Konflikt');
+
+  log('3. Gleiches Feld unterschiedlich geändert → Konflikt mit Auswahl');
+  A.offline = B.offline = true;
+  await A.edit('d2', { name: 'Curry (A)' });
+  await B.edit('d2', { name: 'Curry (B)', description: 'B-Beschreibung' });
+  A.goOnline(); await settle(A); B.goOnline(); await settle(A, B);
+  const c = B.eng.conflicts.d2;
+  check(c && c.type === 'fields' && Object.keys(c.fields).join() === 'name', 'B: Konflikt nur im Feld „Name“');
+  check(c && c.fields.name.mine === 'Curry (B)' && c.fields.name.theirs === 'Curry (A)', 'Konflikt zeigt beide Versionen');
+  check(A.dish('d2').description === 'B-Beschreibung', 'nicht strittiges Feld (Beschreibung) wurde trotzdem übernommen');
+  check(B.dish('d2').name === 'Curry (B)', 'B zeigt bis zur Entscheidung seine eigene Version');
+  await B.eng.resolveConflict('d2', { name: 'mine' }); await settle(A, B);
+  check(A.dish('d2').name === 'Curry (B)' && !B.eng.conflicts.d2, 'Entscheidung „Dieses iPhone“ → überall Curry (B)');
+  A.offline = B.offline = true;
+  await A.edit('d2', { name: 'X' }); await B.edit('d2', { name: 'Y' });
+  A.goOnline(); await settle(A); B.goOnline(); await settle(A, B);
+  await B.eng.resolveConflict('d2', { name: 'theirs' }); await settle(A, B);
+  check(A.dish('d2').name === 'X' && B.dish('d2').name === 'X', 'Entscheidung „Anderes iPhone“ → überall X');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('4. Gekocht-Markierungen als Ereignisse, inkl. Rückgängig');
+  A.offline = B.offline = true;
+  await A.cook('d3', '2026-12-15T18:00:00.000Z');
+  await B.cook('d3', '2026-12-15T19:00:00.000Z');
+  A.goOnline(); B.goOnline(); await settle(A, B);
+  check(A.dish('d3').cookLog.length === 3 && B.dish('d3').cookLog.length === 3, 'beide Markierungen zählen (1 + 2 = 3)');
+  await B.uncook('d3'); await settle(A, B);
+  check(A.dish('d3').cookLog.length === 2 && !A.dish('d3').cookLog.includes('2026-12-15T19:00:00.000Z'), 'Rückgängig auf B kommt auf A an');
+  const evCount = server.events.size;
+  B.offline = true;
+  await B.cook('d2'); await B.uncook('d2');
+  check(B.store.m.outbox.size === 0, 'offline markiert und sofort zurückgenommen → nichts zu übertragen');
+  B.goOnline(); await settle(A, B);
+  check(server.events.size === evCount, 'keine überflüssigen Ereignisse auf dem Server');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('5. Löschen gegen Bearbeiten');
+  A.offline = true;
+  await A.del('d2');
+  await B.edit('d2', { note: 'B war schneller' }); await settle(B);
+  A.goOnline(); await settle(A, B);
+  check(A.eng.conflicts.d2 && A.eng.conflicts.d2.type === 'delete-edit', 'A: Konflikt „hier gelöscht, dort geändert“');
+  check(!A.dish('d2') && B.dish('d2'), 'A blendet das Gericht bis zur Entscheidung aus, B hat es noch');
+  await A.eng.resolveConflict('d2', 'theirs'); await settle(A, B);
+  check(A.dish('d2') && A.dish('d2').note === 'B war schneller', '„Behalten“ → Gericht mit B-Änderung zurück');
+  B.offline = true;
+  await A.del('d3'); await settle(A);
+  await B.edit('d3', { note: 'B bearbeitet gelöschtes' });
+  B.goOnline(); await settle(A, B);
+  check(B.eng.conflicts.d3 && B.eng.conflicts.d3.type === 'edit-delete', 'B: Konflikt „hier geändert, dort gelöscht“');
+  check(B.dish('d3') && !A.dish('d3'), 'B zeigt seine Version bis zur Entscheidung');
+  await B.eng.resolveConflict('d3', 'mine'); await settle(A, B);
+  check(A.dish('d3') && A.dish('d3').note === 'B bearbeitet gelöschtes', '„Wiederherstellen“ → auch auf A zurück, mit B-Version');
+  check(A.dish('d3').cookLog.length === 2, 'Koch-Historie des wiederhergestellten Gerichts vollständig');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('6. Löschen und sofort Rückgängig');
+  const before = server.dishes.get('d1').rev;
+  A.offline = true;
+  const d1 = A.dish('d1');
+  await A.del('d1'); await A.restore(d1);
+  check(A.store.m.outbox.size === 0, 'nichts zu übertragen');
+  A.goOnline(); await settle(A, B);
+  check(!server.dishes.get('d1').deleted && server.dishes.get('d1').rev === before, 'Server unverändert');
+  check(A.dish('d1').cookLog.length === 2, 'Koch-Historie nicht verdoppelt');
+  // Rückgängig nach der Übertragung
+  await A.del('d1'); await settle(A, B);
+  check(!B.dish('d1'), 'Löschen kommt auf B an');
+  await A.restore(d1); await settle(A, B);
+  check(B.dish('d1') && B.dish('d1').cookLog.length === 2, 'Wiederherstellen kommt auf B an, Historie unverändert');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('7. Neue Gerichte und Kategorien');
+  A.offline = B.offline = true;
+  const n1 = await A.add({ name: 'Couscous-Salat', side: 'Couscous', vegetarian: true, meat: '' });
+  await A.eng.recordCat('side', 'add', 'Couscous');
+  await B.eng.recordCat('side', 'remove', 'Kartoffeln');
+  await B.eng.recordCat('meat', 'add', 'Rind');
+  await B.eng.recordCat('meat', 'remove', 'Rind'); // hebt sich auf
+  check(B.store.m.outbox.size === 1, 'Hinzufügen + Entfernen derselben Kategorie hebt sich auf');
+  A.goOnline(); B.goOnline(); await settle(A, B);
+  const sA = A.store.m.meta.get('sides'), sB = B.store.m.meta.get('sides');
+  check(JSON.stringify(sA) === JSON.stringify(sB) && sA.includes('Couscous') && !sA.includes('Kartoffeln'), 'Beilagen auf beiden gleich: ' + sA.join(', '));
+  check(sA[sA.length - 1] === 'Sonstiges', '„Sonstiges“ bleibt am Ende');
+  check(B.dish(n1) && B.dish(n1).name === 'Couscous-Salat', 'neues Gericht auf B');
+
+  log('8. Offline-Warteschlange');
+  B.offline = true;
+  for (let i = 0; i < 5; i++) await B.edit('d1', { note: 'Version ' + i });
+  await B.cook('d1'); await B.cook(n1);
+  check(B.eng.status().pending === 3, 'mehrere Änderungen am selben Gericht zusammengefasst: 3 ausstehend (1 Gericht + 2 Koch-Ereignisse)');
+  await B.eng.push();
+  check(B.eng.status().error && B.eng.status().pending === 3, 'Übertragung offline scheitert verständlich, nichts geht verloren: „' + B.eng.status().error + '“');
+  B.goOnline(); await settle(A, B);
+  check(B.eng.status().pending === 0 && !B.eng.status().error, 'nach Wiederverbindung alles übertragen');
+  check(A.dish('d1').note === 'Version 4' && A.dish('d1').cookLog.length === 3, 'A hat den neuesten Stand');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('9. Verbindungsabbruch genau beim Übertragen (Antwort verloren)');
+  const evBefore = server.events.size;
+  A.failAfterCommit = true;
+  await A.cook(n1); await sleep(100);
+  A.eng.schedule(0); await settle(A, B);
+  check(server.events.size === evBefore + 1, 'Ereignis genau einmal auf dem Server (keine Dublette)');
+  check(A.store.m.outbox.size === 0, 'Warteschlange leer');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('10. Weiterbearbeiten während einer laufenden Übertragung');
+  A.latency = 150;
+  await A.edit('d1', { note: 'erste' });
+  await sleep(40);
+  await A.edit('d1', { note: 'zweite' });
+  A.latency = 5;
+  await settle(A, B);
+  check(server.dishes.get('d1').data.note === 'zweite' && A.dish('d1').note === 'zweite' && B.dish('d1').note === 'zweite', 'letzte Eingabe gewinnt, nichts verschluckt');
+
+  log('11. Konflikt erledigt sich durch erneutes Bearbeiten');
+  A.offline = B.offline = true;
+  await A.edit(n1, { name: 'Salat A' }); await B.edit(n1, { name: 'Salat B' });
+  A.goOnline(); await settle(A); B.goOnline(); await settle(A, B);
+  check(!!B.eng.conflicts[n1], 'Konflikt entstanden');
+  await B.edit(n1, { name: 'Salat final' }); await settle(A, B);
+  check(!B.eng.conflicts[n1] && A.dish(n1).name === 'Salat final', 'neuer Wert gilt, Konflikt weg');
+  check(sameView(A, B), 'A und B identisch');
+
+  log('12. Ausgeloste Gerichte (Vorschlag) auf allen Geräten gleich');
+  await A.draw(['d1', 'd2', 'd3']); await settle(A, B);
+  check(server.household.suggestion && server.household.suggestion.ids.join() === 'd1,d2,d3', 'Vorschlag von A liegt im gemeinsamen Bereich');
+  check(B.suggestionIds() === 'd1,d2,d3' && B.shown.suggestion.ids.join() === 'd1,d2,d3', 'B zeigt denselben Vorschlag');
+  check(B.shown.fromOther === 1 && B.store.m.meta.get('suggestion').notes[0].text === 'Hinweis A', 'B weiß, dass er vom anderen Gerät kam (inkl. Hinweisen)');
+  await B.draw(['d3', n1]); await settle(A, B);
+  check(A.suggestionIds() === 'd3,' + n1 && A.shown.suggestion.ids.join() === 'd3,' + n1, 'neu auslosen auf B kommt auf A an');
+  // Beide offline: der zuletzt ausgeloste gewinnt, egal wer zuerst wieder online ist.
+  A.offline = B.offline = true;
+  await A.draw(['d1'], '2026-12-18T10:00:00.000Z');
+  await B.draw(['d2'], '2026-12-18T09:00:00.000Z');
+  B.goOnline(); await settle(B); A.goOnline(); await settle(A, B);
+  check(A.suggestionIds() === 'd1' && B.suggestionIds() === 'd1', 'offline auf beiden ausgelost: neuester (A) gilt überall');
+  A.offline = B.offline = true;
+  await A.draw(['d2'], '2026-12-18T11:00:00.000Z');
+  await B.draw(['d3'], '2026-12-18T12:00:00.000Z');
+  B.goOnline(); await settle(B); A.goOnline(); await settle(A, B);
+  check(A.suggestionIds() === 'd3' && B.suggestionIds() === 'd3', 'umgekehrt: neuester (B) gilt überall, A verwirft seinen älteren');
+  check(A.store.m.outbox.size === 0 && B.store.m.outbox.size === 0, 'nichts mehr ausstehend');
+  // Mehrfach schnell hintereinander auslosen, während eine Übertragung läuft.
+  A.latency = 120;
+  await A.draw(['d1']); await sleep(30); await A.draw(['d2']); await sleep(30); await A.draw([n1]);
+  A.latency = 5; await settle(A, B);
+  check(server.household.suggestion.ids.join() === n1 && B.suggestionIds() === n1 && A.suggestionIds() === n1, 'schnelles Mehrfach-Auslosen: letzter Vorschlag kommt überall an');
+  // Import/Zurücksetzen verwirft den Vorschlag überall.
+  await A.eng.recordSuggestion(null); await A.store.setMeta('suggestion', null); await settle(A, B);
+  check(B.suggestionIds() === '', 'verworfener Vorschlag (Import/Zurücksetzen) ist auch auf B leer');
+  // Ältere Bereiche ohne Vorschlag: vorhandener lokaler Vorschlag wird einmal hochgeladen.
+  const server2 = new FakeServer();
+  server2.household = { sides: ['Sonstiges'], meats: ['Sonstiges'] };
+  const C = device('C', server2), D = device('D', server2);
+  C.store.m.meta.set('suggestion', { ids: ['x1', 'x2'], notes: [], createdAt: '2026-12-01T00:00:00.000Z' });
+  await C.start('H2'); await settle(C);
+  await D.start('H2', true); await settle(C, D);
+  check(server2.household.suggestion && D.suggestionIds() === 'x1,x2', 'bestehender Vorschlag wird nach dem Update übernommen');
+
+  log('');
+  log(failed ? `${failed} Test(s) FEHLGESCHLAGEN` : 'Alle Tests bestanden ✓', failed ? 'bad' : 'ok');
+  window.__syncTestResult = { failed };
+}
+
+run().catch(e => { failed++; log('Abbruch: ' + (e.stack || e), 'bad'); window.__syncTestResult = { failed, error: String(e) }; });
+</script>
+</body>
+</html>

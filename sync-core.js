@@ -13,11 +13,13 @@
  *   Änderungen an verschiedenen Feldern werden so automatisch zusammengeführt.
  * - Koch-Markierungen sind einzelne Ereignisse mit fester ID. "Rückgängig" setzt undone = true.
  * - Gerichte werden nie hart gelöscht, sondern mit deleted = true markiert (Grabstein).
+ * - Der ausgeloste Vorschlag (die Gerichte auf der Startseite) liegt einmal für alle Geräte im
+ *   gemeinsamen Bereich. Es gilt der zuletzt ausgeloste (createdAt), damit alle dasselbe sehen.
  *
  * Das Backend (z. B. Firebase) muss bereitstellen:
  *   dishTransaction(dishId, fn) → Promise<{ server, result }>
  *       liest den Server-Stand, ruft fn(server) auf und schreibt result.write (falls gesetzt)
- *   commitBatch(ops)            → schreibt Ereignis- und Kategorie-Operationen gemeinsam
+ *   commitBatch(ops)            → schreibt Ereignis-, Kategorie- und Vorschlags-Operationen gemeinsam
  *   subscribe(handlers)         → meldet Änderungen: onDishes, onEvents, onHousehold, onError
  */
 (function (global) {
@@ -72,6 +74,26 @@
       if (i === -1) out.push(x); else rest.splice(i, 1);
     }
     return out;
+  }
+
+  const MAX_SUGGESTION = 20;
+
+  /** Vorschlag in die Form bringen, die im gemeinsamen Bereich gespeichert wird. */
+  function cleanSuggestion(s, deviceId) {
+    const out = {
+      ids: (s && Array.isArray(s.ids) ? s.ids : []).slice(0, MAX_SUGGESTION).map(String),
+      notes: (s && Array.isArray(s.notes) ? s.notes : []).slice(0, MAX_SUGGESTION)
+        .map(n => ({ type: String((n && n.type) || ''), text: String((n && n.text) || '').slice(0, 1000) })),
+      createdAt: String((s && s.createdAt) || new Date().toISOString())
+    };
+    if (deviceId) out.device = String(deviceId);
+    return out;
+  }
+
+  /** Gleicher Vorschlag? (das Feld device zählt nicht) */
+  function sameSuggestion(a, b) {
+    if (!a || !b) return !a && !b;
+    return a.createdAt === b.createdAt && eq(a.ids, b.ids) && eq(a.notes, b.notes);
   }
 
   /**
@@ -415,6 +437,21 @@
       });
     }
 
+    /**
+     * Ein neuer Vorschlag wurde ausgelost (oder durch Import/Zurücksetzen verworfen: s = null).
+     * Es gibt immer nur eine ausstehende Vorschlags-Operation; eine neuere ersetzt die ältere.
+     */
+    recordSuggestion(s) {
+      if (!this.active) return Promise.resolve();
+      return this.serial(async () => {
+        const value = cleanSuggestion(s || { createdAt: new Date().toISOString() }, this.meta.deviceId);
+        await this.store.putOp({ id: 'suggestion', kind: 'suggestion', seq: this.nextSeq(), suggestion: value });
+        await this.saveMeta();
+        await this.refreshPending();
+        this.schedule();
+      });
+    }
+
     async saveOp(op) {
       if (op.kind === 'dish' && !op.create && Object.keys(op.changes).length === 0) {
         await this.store.deleteOp(op.id);
@@ -484,7 +521,7 @@
     async pushBatch(ops) {
       try {
         await withTimeout(this.backend.commitBatch(ops), PUSH_TIMEOUT);
-        for (const op of ops) await this.store.deleteOp(op.id);
+        await this.removeSent(ops);
       } catch (err) {
         if (!isPermanent(err)) throw err;
         // Einzeln versuchen; was dauerhaft abgelehnt wird (z. B. bereits vorhanden), verwerfen.
@@ -495,9 +532,19 @@
             if (!isPermanent(e2)) throw e2;
             if (typeof console !== 'undefined') console.warn('Synchronisierung: Änderung verworfen', op, e2);
           }
-          await this.store.deleteOp(op.id);
+          await this.removeSent([op]);
         }
       }
+    }
+
+    /** Übertragene Operationen entfernen – außer sie wurden inzwischen durch neuere ersetzt. */
+    removeSent(ops) {
+      return this.serial(async () => {
+        for (const op of ops) {
+          const cur = await this.store.getOp(op.id);
+          if (cur && cur.seq === op.seq) await this.store.deleteOp(op.id);
+        }
+      });
     }
 
     async pushDish(op) {
@@ -596,9 +643,36 @@
           list.push(FALLBACK);
           await this.store.setMeta(key, list);
         }
+        await this.applyServerSuggestion(data.suggestion || null, fromCache);
         this.localChanged();
       }
       await this.serverContact(fromCache);
+    }
+
+    /** Vorschlag aus dem gemeinsamen Bereich übernehmen; der zuletzt ausgeloste gewinnt. */
+    async applyServerSuggestion(srv, fromCache) {
+      const op = await this.store.getOp('suggestion');
+      const local = (await this.store.getMeta('suggestion')) || null;
+      if (op) {
+        // Eigener, neuerer Vorschlag wartet noch auf die Übertragung.
+        if (!srv || !(String(srv.createdAt) > String(op.suggestion.createdAt))) return;
+        await this.store.deleteOp(op.id);
+        await this.refreshPending();
+      } else if (!srv) {
+        // Bereich hat noch keinen Vorschlag (z. B. ältere Version): den eigenen einmal hochladen.
+        if (!fromCache && local && Array.isArray(local.ids) && local.ids.length) {
+          await this.store.putOp({ id: 'suggestion', kind: 'suggestion', seq: this.nextSeq(),
+            suggestion: cleanSuggestion(local, this.meta.deviceId) });
+          await this.saveMeta();
+          await this.refreshPending();
+          this.schedule();
+        }
+        return;
+      }
+      if (sameSuggestion(local, srv)) return;
+      const value = cleanSuggestion(srv, srv.device);
+      await this.store.setMeta('suggestion', value);
+      if (this.hooks.onSuggestion) this.hooks.onSuggestion(value, !!srv.device && srv.device !== this.meta.deviceId);
     }
 
     async serverContact(fromCache) {
@@ -680,5 +754,5 @@
     return map[code] || ('Synchronisierungsfehler: ' + (err.message || code || 'unbekannt'));
   }
 
-  global.SyncCore = { Engine, mergeDish, overlay, fieldsOf, eq, multisetMinus, describe, DAY_MS };
+  global.SyncCore = { Engine, mergeDish, overlay, fieldsOf, eq, multisetMinus, cleanSuggestion, sameSuggestion, describe, DAY_MS };
 })(typeof window !== 'undefined' ? window : globalThis);

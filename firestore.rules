@@ -5,7 +5,7 @@ rules_version = '2';
 //
 // Grundsätze
 // - Ohne Anmeldung ist nichts lesbar oder schreibbar.
-// - Gerichte, Koch-Ereignisse und Kategorien eines gemeinsamen Bereichs ("household")
+// - Gerichte, Koch-Ereignisse, Kategorien und der ausgeloste Vorschlag eines gemeinsamen Bereichs ("household")
 //   sehen und ändern nur dessen Mitglieder.
 // - Mitglied wird man nur als Ersteller des Bereichs oder mit einem gültigen,
 //   unbenutzten, nicht abgelaufenen Einladungscode – der dabei als benutzt markiert wird.
@@ -42,6 +42,15 @@ service cloud.firestore {
         && before.usedBy == null
         && before.expiresAt > request.time
         && after.usedBy == request.auth.uid;
+    }
+    // Ausgeloster Vorschlag (gemeinsam für alle Geräte des Bereichs).
+    function validSuggestion(s) {
+      return s is map
+        && s.keys().hasOnly(['ids', 'notes', 'createdAt', 'device'])
+        && s.ids is list && s.ids.size() <= 20
+        && s.notes is list && s.notes.size() <= 20
+        && s.createdAt is string && s.createdAt.size() <= 40
+        && (!('device' in s) || (s.device is string && s.device.size() <= 100));
     }
     function validDish() {
       let d = request.resource.data;
@@ -100,11 +109,12 @@ service cloud.firestore {
         && stringList(request.resource.data.sides)
         && stringList(request.resource.data.meats)
         && isMemberAfter(hid);
-      // Mitglieder dürfen nur die Kategorielisten ändern.
+      // Mitglieder dürfen nur die Kategorielisten und den ausgelosten Vorschlag ändern.
       allow update: if isMember(hid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sides', 'meats', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sides', 'meats', 'suggestion', 'updatedAt'])
         && stringList(request.resource.data.sides)
-        && stringList(request.resource.data.meats);
+        && stringList(request.resource.data.meats)
+        && (!('suggestion' in request.resource.data) || validSuggestion(request.resource.data.suggestion));
 
       match /members/{mid} {
         allow get: if signedIn() && (request.auth.uid == mid || isMember(hid));

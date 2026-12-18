@@ -5,7 +5,8 @@
  * Datenmodell in Firestore:
  *   users/{uid}                              { householdId }
  *   invites/{code}                           { householdId, createdBy, createdAt, expiresAt, usedBy }
- *   households/{hid}                         { createdBy, createdAt, updatedAt, sides[], meats[] }
+ *   households/{hid}                         { createdBy, createdAt, updatedAt, sides[], meats[],
+ *                                              suggestion?: { ids[], notes[], createdAt, device } }
  *   households/{hid}/members/{uid}           { role: 'owner'|'member', email, joinedAt, invite? }
  *   households/{hid}/dishes/{dishId}         { name, side, vegetarian, meat, description, note, createdAt, …,
  *                                              deleted, rev, updatedBy, updatedAt }
@@ -218,6 +219,8 @@ class FirebaseSync {
           } else if (op.kind === 'cat') {
             const key = op.cat === 'side' ? 'sides' : 'meats';
             b.update(hh, { [key]: op.action === 'add' ? F.arrayUnion(op.value) : F.arrayRemove(op.value), updatedAt: F.serverTimestamp() });
+          } else if (op.kind === 'suggestion') {
+            b.update(hh, { suggestion: op.suggestion, updatedAt: F.serverTimestamp() });
           }
         }
         await b.commit();

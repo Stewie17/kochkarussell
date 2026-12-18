@@ -314,6 +314,7 @@
     }
     state.suggestion = { ids: result.ids, notes: result.notes, createdAt: new Date().toISOString() };
     await saveSuggestion();
+    sync.recordSuggestion(state.suggestion).catch(e => console.error(e));
     renderPlan();
     renderCooked();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -758,6 +759,7 @@
       for (const v of after) if (!before.includes(v)) await sync.recordCat(type, 'add', v);
       for (const v of before) if (!after.includes(v)) await sync.recordCat(type, 'remove', v);
     }
+    await sync.recordSuggestion(null); // alter Vorschlag passt nicht mehr – auch auf dem anderen iPhone verwerfen
   }
 
   const sharedHint = () => (sync.active ? ' Die Synchronisierung ist aktiv: Das gilt auch für das andere iPhone.' : '');
@@ -1080,8 +1082,17 @@
     }, 150);
   }
 
+  /** Ein anderes Gerät hat neu ausgelost: denselben Vorschlag anzeigen. */
+  function applySyncedSuggestion(s, fromOther) {
+    state.suggestion = s && Array.isArray(s.ids) ? s : null;
+    renderPlan();
+    renderCooked();
+    if (fromOther && s && s.ids.length) toast('Neuer Vorschlag vom anderen iPhone übernommen.');
+  }
+
   const sync = new SyncCore.Engine(DB.syncStore, {
     onLocalChange: reloadFromDb,
+    onSuggestion: applySyncedSuggestion,
     onStatus: (status) => window.dispatchEvent(new CustomEvent('kk-sync-status', { detail: status }))
   });
 

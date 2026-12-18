@@ -49,6 +49,10 @@ Die Regeln sorgen für Folgendes:
 - Gerichte werden nie endgültig gelöscht, sondern nur als gelöscht markiert. Koch-Markierungen werden nur hinzugefügt oder als rückgängig markiert.
 - Ungültige oder zu große Daten werden abgelehnt.
 
+> **Nach App-Updates:** Wenn sich `firestore.rules` geändert hat, die Regeln wie oben erneut vollständig einfügen und veröffentlichen.
+> Seit Version v8 synchronisiert die App auch den ausgelosten Vorschlag. Ohne die neuen Regeln wird er still verworfen,
+> und jedes iPhone zeigt weiter seinen eigenen Vorschlag.
+
 ## 5. Web-App registrieren und Konfiguration eintragen
 
 1. Klicke auf der Projektübersicht (Zahnrad → **Projekteinstellungen** → Reiter **Allgemein**) unten bei „Meine Apps“ auf das **Web-Symbol `</>`**.

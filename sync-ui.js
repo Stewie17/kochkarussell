@@ -133,6 +133,7 @@
     const hid = await fb.createHousehold(user.uid, user.email, KK.state.sides, KK.state.meats);
     await sync.activate({ householdId: hid, uid: user.uid, email: user.email });
     await sync.seedFromLocal(KK.state.dishes);
+    if (KK.state.suggestion) await sync.recordSuggestion(KK.state.suggestion);
     sync.attach(fb.backend(hid, user.uid));
     KK.toast('Gemeinsamer Bereich erstellt. Deine Gerichte werden hochgeladen …', { duration: 5000 });
   }
