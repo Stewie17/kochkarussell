@@ -1,6 +1,6 @@
 # Kochkarussell
 
-Eine kleine, deutschsprachige Web-App (PWA), die auf Knopfdruck **vier Gerichte für die Woche** auslost.
+Eine kleine, deutschsprachige Web-App (PWA), die auf Knopfdruck **Gerichte für die Woche** auslost (standardmäßig vier, einstellbar von 1 bis 7).
 Ohne Tracking. Alle Daten liegen auf deinem iPhone; auf Wunsch lassen sie sich kostenlos zwischen zwei iPhones synchronisieren (siehe Abschnitt 5).
 
 ## Dateien
@@ -20,6 +20,7 @@ Ohne Tracking. Alle Daten liegen auf deinem iPhone; auf Wunsch lassen sie sich k
 | `SYNC-EINRICHTUNG.md` | Schritt-für-Schritt-Anleitung für die Synchronisierung |
 | `sw.js` | Service Worker für den Offline-Betrieb |
 | `manifest.webmanifest`, `icons/` | PWA-Konfiguration und App-Symbole |
+| `fonts/` | Schrift „Alegreya Sans“ (SIL Open Font License), liegt lokal, damit sie auch offline funktioniert |
 
 Es gibt keinen Build-Schritt. Die Dateien werden so, wie sie sind, ausgeliefert. Nur für die (optionale) Synchronisierung lädt die App die offizielle Firebase-Bibliothek von Google nach.
 
@@ -88,8 +89,8 @@ Die vollständige Anleitung mit Einrichtung, Einladung des zweiten iPhones und E
 
 Bei jedem Tippen auf **„Gerichte auslosen“** passiert Folgendes (`planner.js`):
 
-1. **Anzahl:** Die App wählt vier *verschiedene* Gerichte aus. Hast du weniger Gerichte, zeigt sie alle vorhandenen an und füllt nichts mit Wiederholungen auf.
-2. **Vegetarisch:** Zufällig wird festgelegt, ob 1 oder 2 Gerichte vegetarisch sein sollen. Ist das mit deiner Sammlung nicht möglich, nimmt die App den nächstmöglichen Wert.
+1. **Anzahl:** Die App wählt so viele *verschiedene* Gerichte aus, wie links neben dem Knopf eingestellt ist (1 bis 7, Standard 4). Die Einstellung gilt pro Gerät. Hast du weniger Gerichte, zeigt sie alle vorhandenen an und füllt nichts mit Wiederholungen auf.
+2. **Vegetarisch:** Etwa ein Viertel bis die Hälfte der Gerichte soll vegetarisch sein, die genaue Zahl ist zufällig: bei 4 Gerichten 1–2, bei 5 Gerichten 1–3, bei 6 Gerichten 2–3, bei 7 Gerichten 2–4. Ist das mit deiner Sammlung nicht möglich, nimmt die App den nächstmöglichen Wert.
 3. **Beilagen:** Die Gerichte werden nacheinander gezogen. Dabei kommen bevorzugt Gerichte mit einer **noch nicht verwendeten Beilage** zum Zug. Die App macht bis zu 60 Versuche (fest begrenzt, keine Endlosschleife) und behält den ersten Vorschlag mit der größtmöglichen Beilagen-Vielfalt.
 4. **Fleischart:** Danach meidet die App doppelte Fleischarten (Hackfleisch, Hähnchen, Fisch oder eigene), soweit das ohne doppelte Beilage möglich ist.
    „Sonstiges“ darf mehrfach vorkommen. Die Beilage hat also Vorrang, die Fleischart kommt an zweiter Stelle.

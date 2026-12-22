@@ -5,9 +5,9 @@
 (function (global) {
   'use strict';
 
-  const TARGET = 4;            // Anzahl Gerichte pro Vorschlag
-  const VEG_MIN = 1;           // gewünschte vegetarische Gerichte: mindestens …
-  const VEG_MAX = 2;           // … und höchstens
+  const TARGET = 4;            // Anzahl Gerichte pro Vorschlag, wenn nichts anderes gewählt ist
+  const TARGET_MIN = 1;        // einstellbar von …
+  const TARGET_MAX = 7;        // … bis (eine ganze Woche)
   const ATTEMPTS = 60;         // Versuche, um möglichst viele verschiedene Beilagen zu finden
   const RECENCY_DAYS = 28;     // ab so vielen Tagen gilt ein Gericht als "lange nicht gekocht"
   const DAY = 24 * 60 * 60 * 1000;
@@ -67,53 +67,66 @@
     return Math.min(hi, Math.max(lo, v));
   }
 
+  /** Gültige Anzahl Gerichte; alles Unbrauchbare wird zum Standardwert. */
+  function targetCount(value) {
+    const v = Number(value);
+    return Number.isInteger(v) && v >= TARGET_MIN && v <= TARGET_MAX ? v : TARGET;
+  }
+
+  /** Gewünschte vegetarische Gerichte: etwa ein Viertel bis die Hälfte (bei 4 Gerichten 1–2, bei 7 Gerichten 2–4). */
+  function vegRange(n) {
+    return { min: Math.round(n / 4), max: Math.round(n / 2) };
+  }
+
   /**
    * Lost einen Vorschlag aus.
    * @param {Array} dishes   alle Gerichte
-   * @param {Object} opts    { previousIds: string[], allSides: string[], random: () => number, now: number }
+   * @param {Object} opts    { count: number (1–7, Standard 4), previousIds: string[], allSides: string[], random: () => number, now: number }
    * @returns {{ ids: string[], notes: {type:string, text:string}[] }}
    */
   function draw(dishes, opts = {}) {
     const rnd = opts.random || Math.random;
     const now = opts.now || Date.now();
+    const target = targetCount(opts.count);
     const notes = [];
     const list = (dishes || []).filter(d => d && d.id);
 
     if (list.length === 0) {
-      notes.push({ type: 'count', text: 'Deine Sammlung ist noch leer. Lege unter „Gerichte“ mindestens vier Gerichte an, dann kann ich auslosen.' });
+      notes.push({ type: 'count', text: 'Deine Sammlung ist noch leer. Lege unter „Gerichte“ mindestens ' + (target === 1 ? 'ein Gericht' : target + ' Gerichte') + ' an, dann kann ich auslosen.' });
       return { ids: [], notes };
     }
 
-    // Regel 1: vier verschiedene Gerichte – oder so viele, wie vorhanden sind.
-    const n = Math.min(TARGET, list.length);
-    if (list.length < TARGET) {
-      const missing = TARGET - list.length;
+    // Regel 1: so viele verschiedene Gerichte wie gewünscht – oder so viele, wie vorhanden sind.
+    const n = Math.min(target, list.length);
+    if (list.length < target) {
+      const missing = target - list.length;
       notes.push({
         type: 'count',
         text: `Es sind nur ${list.length} ${list.length === 1 ? 'Gericht' : 'verschiedene Gerichte'} vorhanden. ` +
-          `Ergänze ${missing === 1 ? 'ein weiteres Gericht' : missing + ' weitere Gerichte'}, damit vier verschiedene ausgelost werden können.`
+          `Ergänze ${missing === 1 ? 'ein weiteres Gericht' : missing + ' weitere Gerichte'}, damit ${target} verschiedene ausgelost werden können.`
       });
     }
 
-    // Regel 2: 1–2 vegetarische Gerichte (zufällig 1 oder 2), soweit möglich.
+    // Regel 2: etwa ein Viertel bis die Hälfte vegetarisch (genaue Anzahl zufällig), soweit möglich.
+    const { min: vegMin, max: vegMax } = vegRange(n);
     const veg = list.filter(d => d.vegetarian);
     const meat = list.filter(d => !d.vegetarian);
     const lo = Math.max(0, n - meat.length);   // so viele vegetarische braucht es mindestens
     const hi = Math.min(veg.length, n);        // so viele vegetarische gibt es höchstens
-    const wish = rnd() < 0.5 ? VEG_MIN : VEG_MAX;
+    const wish = vegMin + Math.floor(rnd() * (vegMax - vegMin + 1));
     const vegCount = clamp(wish, lo, hi);
 
-    if (vegCount < VEG_MIN) {
+    if (vegCount < vegMin) {
       notes.push({
         type: 'veg',
         text: veg.length === 0
           ? 'Es gibt noch keine vegetarischen Gerichte. Ergänze mindestens ein vegetarisches Gericht, damit jede Woche eines dabei ist.'
           : 'Es gibt zu wenige vegetarische Gerichte für die gewünschte Anzahl. Ergänze vegetarische Gerichte.'
       });
-    } else if (vegCount > VEG_MAX) {
+    } else if (vegCount > vegMax) {
       notes.push({
         type: 'veg',
-        text: `Es gibt zu wenige Gerichte mit Fleisch oder Fisch, deshalb sind ${vegCount} statt höchstens ${VEG_MAX} Gerichte vegetarisch. ` +
+        text: `Es gibt zu wenige Gerichte mit Fleisch oder Fisch, deshalb sind ${vegCount} statt höchstens ${vegMax} Gerichte vegetarisch. ` +
           'Ergänze nicht-vegetarische Gerichte.'
       });
     }
@@ -144,24 +157,27 @@
     const optimal = (r) => r.bestDistinct >= maxDistinct && r.meatDupes === 0;
 
     let result = pickSet(vegCount);
-    // Lässt sich mit der anderen erlaubten Anzahl (1 statt 2 oder umgekehrt)
-    // ein besseres Ergebnis erreichen, werden so mehr Regeln gleichzeitig erfüllt.
-    const alt = vegCount === VEG_MIN ? VEG_MAX : vegCount === VEG_MAX ? VEG_MIN : null;
-    if (!optimal(result) && alt !== null && alt >= lo && alt <= hi) {
+    // Lässt sich mit einer anderen erlaubten Anzahl vegetarischer Gerichte ein
+    // besseres Ergebnis erreichen, werden so mehr Regeln gleichzeitig erfüllt.
+    for (let alt = Math.max(vegMin, lo); alt <= Math.min(vegMax, hi) && !optimal(result); alt++) {
+      if (alt === vegCount) continue;
       const other = pickSet(alt);
       if (better(other, result)) result = other;
     }
     const { best, bestDistinct } = result;
 
-    if (bestDistinct < n) {
-      if (sidesInCollection.size < n) {
+    // Bei mehr als vier Gerichten sind Wiederholungen normal. Hinweise gibt es dann nur noch,
+    // wenn nicht einmal vier verschiedene Beilagen zusammenkommen.
+    const wantedSides = Math.min(n, TARGET);
+    if (bestDistinct < wantedSides) {
+      if (sidesInCollection.size < wantedSides) {
         const missingSides = (opts.allSides || []).filter(s => !sidesInCollection.has(s));
         const tip = missingSides.length
           ? ` Ergänze Gerichte mit anderen Beilagen, zum Beispiel ${missingSides.slice(0, 3).join(', ')}.`
           : ' Ergänze Gerichte mit anderen Beilagen.';
         notes.push({
           type: 'side',
-          text: `Es gibt zu wenige verschiedene Beilagen für ${n} unterschiedliche Beilagen ` +
+          text: `Es gibt zu wenige verschiedene Beilagen für ${wantedSides} unterschiedliche Beilagen ` +
             `(vorhanden: ${[...sidesInCollection].join(', ')}). Deshalb kommt eine Beilage mehrfach vor.` + tip
         });
       } else {
@@ -173,7 +189,7 @@
       }
     }
 
-    if (result.meatDupes > 0 && best) {
+    if (result.meatDupes > 0 && best && n <= TARGET) {
       const seen = new Set();
       const doubled = new Set();
       best.forEach(d => { const k = meatKey(d); if (k) { if (seen.has(k)) doubled.add(k); seen.add(k); } });
@@ -235,5 +251,5 @@
     }
   }
 
-  global.Planner = { draw, stats, weight, TARGET };
+  global.Planner = { draw, stats, weight, targetCount, vegRange, TARGET, TARGET_MIN, TARGET_MAX };
 })(typeof window !== 'undefined' ? window : globalThis);

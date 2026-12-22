@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Kochkarussell</title>
-  <meta name="description" content="Wochenplan mit vier zufälligen Gerichten – offline, ohne Konto.">
-  <meta name="theme-color" content="#2f6b4f">
+  <meta name="description" content="Wochenplan mit zufälligen Gerichten – offline, ohne Konto.">
+  <meta name="theme-color" content="#1f5460">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Kochkarussell">
@@ -17,6 +17,21 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- Symbole: werden mit <use href="#i-…"> eingesetzt -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01" stroke-width="2.8"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zM5 18a2 2 0 0 1 2-2h12M9 8h6"/></symbol>
+    <symbol id="i-pot" viewBox="0 0 24 24"><path d="M5 10h14v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM2.5 12H5M19 12h2.5M4 7h16M12 7V4.5"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M5 19C4 10 9 4 20 4c0 11-6 16-13 14M5 19c2-5 5-8 9-10"/></symbol>
+    <symbol id="i-meat" viewBox="0 0 24 24"><path d="M9.5 14.5c-2-3-.5-7 2-9s6.5-2 8 0 1.500 5.500-.5 8-6 4-9 2zM9.500 14.500 6 18M6 18a1.800 1.800 0 1 0-2 1.500A1.800 1.800 0 1 0 6.500 20z"/></symbol>
+    <symbol id="i-fish" viewBox="0 0 24 24"><path d="M3 12c4-7 11-7 15 0-4 7-11 7-15 0zM18 12l3.500-4v8zM7.500 11h.01"/></symbol>
+    <symbol id="i-plate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="4.500"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4M4 9h10a5.500 5.500 0 0 1 0 11H9"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8h.01"/></symbol>
+  </svg>
+
   <header class="topbar">
     <h1 id="viewTitle">Wochenvorschlag</h1>
     <div class="pills">
@@ -37,13 +52,13 @@
       <div id="planNotes" class="notes" aria-live="polite"></div>
       <div id="planCards" class="cards"></div>
       <div id="planEmpty" class="empty" hidden>
-        <p class="empty-emoji" aria-hidden="true">🍽️</p>
+        <p class="empty-icon"><svg class="icon" aria-hidden="true"><use href="#i-plate"/></svg></p>
         <p>Noch kein Vorschlag. Tippe unten auf <strong>„Gerichte auslosen“</strong>.</p>
       </div>
       <div class="quick">
-        <button class="quick-btn" data-goto="dishes"><span aria-hidden="true">📋</span>Meine Gerichte verwalten</button>
-        <button class="quick-btn" data-goto="cooked"><span aria-hidden="true">✅</span>Gekochte Gerichte markieren</button>
-        <button class="quick-btn" data-goto="backup"><span aria-hidden="true">💾</span>Sammlung sichern oder wiederherstellen</button>
+        <button class="quick-btn" data-goto="dishes"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Meine Gerichte verwalten</button>
+        <button class="quick-btn" data-goto="cooked"><svg class="icon" aria-hidden="true"><use href="#i-pot"/></svg>Gekochte Gerichte markieren</button>
+        <button class="quick-btn" data-goto="backup"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Sammlung sichern oder wiederherstellen</button>
       </div>
     </section>
 
@@ -124,14 +139,23 @@
   </main>
 
   <div id="drawBar" class="drawbar">
-    <button id="drawBtn" class="btn btn-primary btn-draw" data-action="draw">🎲 Gerichte auslosen</button>
+    <select id="drawCount" aria-label="Anzahl der Gerichte">
+      <option value="1">1</option>
+      <option value="2">2</option>
+      <option value="3">3</option>
+      <option value="4" selected>4</option>
+      <option value="5">5</option>
+      <option value="6">6</option>
+      <option value="7">7</option>
+    </select>
+    <button id="drawBtn" class="btn btn-primary btn-draw" data-action="draw"><svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>Gerichte auslosen</button>
   </div>
 
   <nav class="tabbar" aria-label="Hauptnavigation">
-    <button class="tab is-active" data-goto="plan"><span aria-hidden="true">🎲</span>Vorschlag</button>
-    <button class="tab" data-goto="dishes"><span aria-hidden="true">📋</span>Gerichte</button>
-    <button class="tab" data-goto="cooked"><span aria-hidden="true">✅</span>Gekocht</button>
-    <button class="tab" data-goto="backup"><span aria-hidden="true">💾</span>Sichern</button>
+    <button class="tab is-active" data-goto="plan"><svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>Vorschlag</button>
+    <button class="tab" data-goto="dishes"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Gerichte</button>
+    <button class="tab" data-goto="cooked"><svg class="icon" aria-hidden="true"><use href="#i-pot"/></svg>Gekocht</button>
+    <button class="tab" data-goto="backup"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Sichern</button>
   </nav>
 
   <!-- Gericht bearbeiten -->
@@ -160,8 +184,8 @@
       <fieldset class="field">
         <legend>Vegetarisch?</legend>
         <div class="segmented">
-          <label><input type="radio" name="veg" value="yes"><span>🌱 Ja, vegetarisch</span></label>
-          <label><input type="radio" name="veg" value="no"><span>🍖 Nein</span></label>
+          <label><input type="radio" name="veg" value="yes"><span><svg class="icon" aria-hidden="true"><use href="#i-leaf"/></svg>Ja, vegetarisch</span></label>
+          <label><input type="radio" name="veg" value="no"><span><svg class="icon" aria-hidden="true"><use href="#i-meat"/></svg>Nein</span></label>
         </div>
       </fieldset>
 
@@ -191,8 +215,8 @@
         <h3>Koch-Historie</h3>
         <p id="historyText"></p>
         <div class="row wrap">
-          <button type="button" class="btn" data-action="dialog-cook">✅ Heute gekocht</button>
-          <button type="button" class="btn" data-action="dialog-undo">↶ Letzte Markierung zurücknehmen</button>
+          <button type="button" class="btn" data-action="dialog-cook"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Heute gekocht</button>
+          <button type="button" class="btn" data-action="dialog-undo"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>Letzte Markierung zurücknehmen</button>
           <button type="button" class="btn" data-action="dialog-reset-history">Historie zurücksetzen</button>
         </div>
       </div>

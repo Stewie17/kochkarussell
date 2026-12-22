@@ -13,7 +13,7 @@
   const NAME = 'essensplaner';
   const VERSION = 2;
   // Diese Einträge in "meta" gehören zur Synchronisierung und bleiben bei Import/Zurücksetzen erhalten.
-  const PRESERVED_META = ['sync', 'conflicts', 'backupBeforeSync'];
+  const PRESERVED_META = ['sync', 'conflicts', 'backupBeforeSync', 'drawCount'];
   let dbPromise = null;
 
   function open() {

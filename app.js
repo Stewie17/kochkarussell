@@ -20,7 +20,7 @@
       list: '#meatList', select: '#fMeat', newRow: '#newMeatRow', newInput: '#fNewMeat' }
   };
 
-  const MEAT_ICONS = { 'Hackfleisch': '🥩', 'Hähnchen': '🍗', 'Fisch': '🐟' };
+  const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
   const SAMPLE_DISHES = [
     ['Spaghetti Bolognese', 'Nudeln', 'Hackfleisch', 'Hackfleisch, Tomaten, Zwiebeln, Karotte, Parmesan'],
@@ -45,6 +45,7 @@
     meats: DEFAULT_MEATS.slice(),
     suggestion: null,      // { ids: [], notes: [], createdAt }
     lastExport: null,
+    drawCount: Planner.TARGET, // Anzahl Gerichte pro Auslosung, gilt nur auf diesem Gerät
     view: 'plan',
     editingId: null
   };
@@ -87,7 +88,7 @@
   function statsText(dish) {
     const s = Planner.stats(dish);
     if (s.count === 0) return 'Noch nie als gekocht markiert';
-    return `${s.count}× gekocht · zuletzt ${relDate(s.last)}`;
+    return `${s.count}× gekocht, zuletzt ${relDate(s.last)}`;
   }
 
   function meatLabel(meat) {
@@ -95,10 +96,10 @@
   }
 
   function chipsHtml(dish) {
-    return `<span class="chip chip-side">🍽️ ${esc(dish.side)}</span>` +
-      (dish.vegetarian
-        ? '<span class="chip chip-veg">🌱 Vegetarisch</span>'
-        : `<span class="chip chip-meat">${MEAT_ICONS[dish.meat] || '🍖'} ${esc(meatLabel(dish.meat))}</span>`);
+    return (dish.vegetarian
+      ? `<span class="chip">${icon('leaf')}Vegetarisch</span>`
+      : `<span class="chip">${icon(dish.meat === 'Fisch' ? 'fish' : 'meat')}${esc(meatLabel(dish.meat))}</span>`) +
+      `<span class="chip">Beilage: ${esc(dish.side)}</span>`;
   }
 
   /** Text mit anklickbaren Links (http/https und www.) als sicheres HTML. */
@@ -301,12 +302,114 @@
 
   /* ---------- Auslosen ---------- */
 
+  /*
+   * Karussellfahrt beim Auslosen: Dach und Gondeln fahren gemeinsam nach links, die alten Gerichte
+   * hinaus, die neuen herein. Jede Gondel ist ein gedämpftes Pendel, das nur durch die Fahrt
+   * angestoßen wird; Gondeln der unteren Reihe hängen an der darüber.
+   */
+  const RIDE = { travel: 1.6, settle: 2.8, fps: 60, damping: 0.15, reach: 0.0017, link: 0.3 };
+  let endRide = null;
+  const canRide = () => !matchMedia('(prefers-reduced-motion: reduce)').matches && CSS.supports('overflow', 'clip');
+
+  // Vor dem Neuzeichnen aufrufen: behält die alten Gondeln als Kopie, damit sie hinausfahren können.
+  function keepOldGondolas() {
+    if (endRide) endRide();
+    const cards = $('#planCards');
+    if (!cards.children.length || !canRide()) return null;
+    const ghost = cards.cloneNode(true);
+    ghost.removeAttribute('id');
+    ghost.classList.add('cards-leaving');
+    ghost.classList.toggle('at-roof', !$('#planNotes').children.length);
+    ghost.inert = true;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.top = cards.offsetTop + 'px';
+    return ghost;
+  }
+
+  function swingFrames(container, shift, atRoof) {
+    const n = shift.length, dt = 1 / RIDE.fps;
+    const scale = RIDE.reach * 400 / shift[n - 1]; // gleicher Ausschlag auf jeder Bildschirmbreite
+    const accel = path => path.map((_, i) => i && i < n - 1 ? (path[i + 1] - 2 * path[i] + path[i - 1]) / (dt * dt) : 0);
+    const done = [];
+    return [...container.children].map((el, i) => {
+      const box = { left: el.offsetLeft, right: el.offsetLeft + el.offsetWidth, top: el.offsetTop, bottom: el.offsetTop + el.offsetHeight };
+      const above = done.filter(o => o.box.bottom <= box.top && o.box.left < box.right && o.box.right > box.left)
+        .sort((a, b) => b.box.bottom - a.box.bottom)[0];
+      const pivot = above || !atRoof ? 38 : 62; // Abstand Aufhängung → Oberkante der Gondel
+      const arm = above ? box.top - pivot - above.pivotY : 0;
+      // Aufhängungspunkt: fährt mit dem Dach, bei der unteren Reihe zusätzlich mit der oberen Gondel
+      const dx = shift.map((_, k) => above ? above.px[k] - arm * Math.sin(above.angle[k]) : 0);
+      const dy = shift.map((_, k) => above ? above.py[k] + arm * (Math.cos(above.angle[k]) - 1) : 0);
+      const push = accel(shift.map((s, k) => -s + dx[k] * RIDE.link));
+      // Höhere (schwerere) Gondeln schwingen etwas langsamer
+      const row = above ? above.row + 1 : 0;
+      const calm = row > 1 ? 0.5 : 1; // ab der dritten Reihe ruhiger, sonst schlägt die Kette unten zu weit aus
+      const omega = 2 * Math.PI / (1.05 + Math.min(el.offsetHeight, 500) / 1000 + (i % 2) * 0.04);
+      const angle = [];
+      let a = 0, v = 0;
+      for (let k = 0; k < n; k++) {
+        v += (-omega * omega * a - 2 * RIDE.damping * omega * v + push[k] * scale) * dt;
+        a += v * dt;
+        const rest = (n - 1 - k) * dt; // letzte Sekunde sanft auf null
+        angle.push(calm * a * (rest < 1 ? rest * rest * (3 - 2 * rest) : 1));
+      }
+      done.push({ box, row, angle, px: dx, py: dy, pivotY: box.top - pivot });
+      return { el, pivot, frames: angle.map((w, k) => ({
+        transform: `translate(${dx[k].toFixed(2)}px, ${dy[k].toFixed(2)}px) rotate(${w.toFixed(4)}rad)`
+      })) };
+    });
+  }
+
+  function rideCarousel(ghost) {
+    if (endRide) endRide();
+    if (!canRide()) return;
+    const cards = $('#planCards');
+    if (ghost) cards.after(ghost);
+    // Das Bogenmuster wiederholt sich alle 100 px, deshalb endet die Fahrt auf einem Vielfachen davon.
+    const distance = Math.ceil(($('#view-plan').offsetWidth + 40) / 100) * 100;
+    const count = Math.round((RIDE.travel + RIDE.settle) * RIDE.fps) + 1;
+    const shift = Array.from({ length: count }, (_, k) => {
+      const u = Math.min(1, k / RIDE.fps / RIDE.travel);
+      return distance * u * u * u * (10 - 15 * u + 6 * u * u); // ruckfrei anfahren und bremsen
+    });
+    const timing = { duration: (count - 1) / RIDE.fps * 1000, easing: 'linear' };
+    const running = [];
+    const swing = (box, atRoof) => swingFrames(box, shift, atRoof).forEach(({ el, pivot, frames }) => {
+      el.style.transformOrigin = `50% ${-pivot}px`;
+      running.push(el.animate(frames, timing));
+    });
+
+    swing(cards, !$('#planNotes').children.length);
+    const arrival = cards.animate(shift.map(s => ({ transform: `translateX(${(distance - s).toFixed(2)}px)` })), timing);
+    running.push(arrival);
+    if (ghost) {
+      swing(ghost, ghost.classList.contains('at-roof'));
+      running.push(ghost.animate(shift.map(s => ({
+        transform: `translateX(${(-s).toFixed(2)}px)`,
+        visibility: s < distance ? 'visible' : 'hidden' // draußen: nicht zurück ins Bild schwingen
+      })), timing));
+    }
+    running.push($('.topbar').animate(
+      shift.map(s => ({ backgroundPosition: `${(-s).toFixed(2)}px 0, ${(50 - s).toFixed(2)}px 0` })),
+      { ...timing, pseudoElement: '::after' }
+    ));
+
+    const finish = () => {
+      if (endRide !== finish) return;
+      endRide = null;
+      running.forEach(a => a.cancel());
+      if (ghost) ghost.remove();
+    };
+    endRide = finish;
+    arrival.onfinish = finish;
+  }
+
   async function drawNow() {
     const previousIds = state.suggestion ? state.suggestion.ids : [];
     let result;
     try {
       result = Planner.draw(state.dishes, {
-        previousIds, allSides: state.sides, allMeats: state.meats, neutralMeat: FALLBACK
+        count: state.drawCount, previousIds, allSides: state.sides, allMeats: state.meats, neutralMeat: FALLBACK
       });
     } catch (e) {
       fail('Beim Auslosen ist ein Fehler aufgetreten.', e);
@@ -315,19 +418,17 @@
     state.suggestion = { ids: result.ids, notes: result.notes, createdAt: new Date().toISOString() };
     await saveSuggestion();
     sync.recordSuggestion(state.suggestion).catch(e => console.error(e));
+    const oldGondolas = keepOldGondolas();
     renderPlan();
     renderCooked();
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    const cards = document.querySelectorAll('#planCards .card');
-    cards.forEach((c, i) => c.animate(
-      [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
-      { duration: 250, delay: i * 60, fill: 'backwards', easing: 'ease-out' }
-    ));
+    rideCarousel(oldGondolas);
   }
 
   /* ---------- Rendern ---------- */
 
   function renderAll() {
+    $('#drawCount').value = String(state.drawCount);
     renderPlan();
     renderDishes();
     renderCats('side');
@@ -336,7 +437,7 @@
     renderBackup();
   }
 
-  const NOTE_ICONS = { count: '🔢', veg: '🌱', side: '🍽️', meat: '🍖' };
+  const NOTE_ICONS = { veg: 'leaf', side: 'plate', meat: 'meat' };
 
   function renderPlan() {
     const s = state.suggestion;
@@ -348,19 +449,19 @@
       notes.push({ type: 'count', text: 'Ein Gericht aus diesem Vorschlag wurde inzwischen gelöscht. Lose neu aus, um den Vorschlag zu aktualisieren.' });
     }
     $('#planNotes').innerHTML = notes.map(n =>
-      `<div class="note"><span class="note-icon" aria-hidden="true">${NOTE_ICONS[n.type] || 'ℹ️'}</span><span>${esc(n.text)}</span></div>`
+      `<div class="note"><span class="note-icon">${icon(NOTE_ICONS[n.type] || 'info')}</span><span>${esc(n.text)}</span></div>`
     ).join('');
 
     $('#planEmpty').hidden = !!(s && (dishes.length || notes.length));
-    $('#planCards').innerHTML = dishes.map((d, i) => `
-      <article class="card">
-        <div class="card-head"><span class="card-num">${i + 1}</span><h2>${esc(d.name)}</h2></div>
+    $('#planCards').innerHTML = dishes.map(d => `
+      <article class="card${dishes.length === 1 || (d.description + d.note).length > 140 ? ' card-wide' : ''}">
+        <h2>${esc(d.name)}</h2>
         <div class="chips">${chipsHtml(d)}</div>
         ${d.description ? `<p class="card-desc">${linkify(d.description)}</p>` : ''}
-        ${d.note ? `<p class="card-note">📝 ${linkify(d.note)}</p>` : ''}
+        ${d.note ? `<p class="card-note">${linkify(d.note)}</p>` : ''}
         <div class="card-foot">
           <span class="card-stats">${esc(statsText(d))}</span>
-          <button class="btn btn-small" data-action="cook" data-id="${esc(d.id)}">✅ Gekocht</button>
+          <button class="btn btn-small" data-action="cook" data-id="${esc(d.id)}">${icon('check')}Gekocht</button>
         </div>
       </article>`).join('');
   }
@@ -411,8 +512,8 @@
         </div>
         <div class="item-actions">
           <button class="btn btn-icon" data-action="undo" data-id="${esc(d.id)}" ${count ? '' : 'disabled'}
-            aria-label="Letzte Markierung für ${esc(d.name)} zurücknehmen" title="Letzte Markierung zurücknehmen">↶</button>
-          <button class="btn btn-primary btn-small" data-action="cook" data-id="${esc(d.id)}">✅ Gekocht</button>
+            aria-label="Letzte Markierung für ${esc(d.name)} zurücknehmen" title="Letzte Markierung zurücknehmen">${icon('undo')}</button>
+          <button class="btn btn-primary btn-small" data-action="cook" data-id="${esc(d.id)}">${icon('check')}Gekocht</button>
         </div>
       </li>`;
   }
@@ -441,6 +542,7 @@
   /* ---------- Ansichten ---------- */
 
   function showView(view) {
+    if (endRide) endRide();
     state.view = view;
     document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== 'view-' + view; });
     document.querySelectorAll('.tab').forEach(t => t.classList.toggle('is-active', t.dataset.goto === view));
@@ -1006,6 +1108,12 @@
     $('#dishFilter').addEventListener('change', renderDishes);
     $('#cookedSearch').addEventListener('input', renderCooked);
 
+    $('#drawCount').addEventListener('change', async (ev) => {
+      state.drawCount = Planner.targetCount(ev.target.value);
+      try { await DB.setMeta('drawCount', state.drawCount); }
+      catch (e) { fail('Die Anzahl konnte nicht gespeichert werden.', e); }
+    });
+
     $('#importInput').addEventListener('change', async (ev) => {
       const file = ev.target.files && ev.target.files[0];
       ev.target.value = '';
@@ -1027,8 +1135,8 @@
       if (!initialized) {
         await DB.replaceAll(sampleCollection(), { initialized: true, sides: DEFAULT_SIDES, meats: DEFAULT_MEATS });
       }
-      const [dishes, sides, meats, suggestion, lastExport] = await Promise.all([
-        DB.getAllDishes(), DB.getMeta('sides'), DB.getMeta('meats'), DB.getMeta('suggestion'), DB.getMeta('lastExport')
+      const [dishes, sides, meats, suggestion, lastExport, drawCount] = await Promise.all([
+        DB.getAllDishes(), DB.getMeta('sides'), DB.getMeta('meats'), DB.getMeta('suggestion'), DB.getMeta('lastExport'), DB.getMeta('drawCount')
       ]);
       // Ältere Gerichte ohne Fleischart werden hier einmalig umgestellt (Fleischart erraten).
       const needsMigration = dishes.some(d => !d.vegetarian && d.meat === undefined);
@@ -1047,6 +1155,7 @@
       }
       state.suggestion = suggestion && Array.isArray(suggestion.ids) ? suggestion : null;
       state.lastExport = lastExport || null;
+      state.drawCount = Planner.targetCount(drawCount);
       await sync.load();
     } catch (e) {
       fail('Die lokalen Daten konnten nicht geladen werden. ' + (e && e.message ? e.message : ''), e);
