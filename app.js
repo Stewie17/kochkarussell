@@ -87,7 +87,7 @@
 
   function statsText(dish) {
     const s = Planner.stats(dish);
-    if (s.count === 0) return 'Noch nie als gekocht markiert';
+    if (s.count === 0) return 'Noch nie gekocht';
     return `${s.count}× gekocht, zuletzt ${relDate(s.last)}`;
   }
 
@@ -304,16 +304,40 @@
 
   /*
    * Karussellfahrt beim Auslosen: Dach und Gondeln fahren gemeinsam nach links, die alten Gerichte
-   * hinaus, die neuen herein. Jede Gondel ist ein gedämpftes Pendel, das nur durch die Fahrt
-   * angestoßen wird; Gondeln der unteren Reihe hängen an der darüber.
+   * hinaus, die neuen herein. Beim Anfahren bleiben die Gondeln etwas zurück, nach dem Halt pendeln
+   * sie langsam aus. Alle nutzen dieselbe Schwingung, deshalb ist der Ausschlag bei jeder
+   * Auslosung gleich, egal wie hoch die Karten sind.
    */
-  const RIDE = { travel: 1.6, settle: 2.8, fps: 60, damping: 0.15, reach: 0.0017, link: 0.3 };
-  let endRide = null;
+  const RIDE = { travel: 1.5, settle: 3, fps: 60, period: 1.7, damping: 0.13, maxAngle: 2.4, lag: 3 };
+  let ride = null; // laufende Fahrt: { hang, end }
   const canRide = () => !matchMedia('(prefers-reduced-motion: reduce)').matches && CSS.supports('overflow', 'clip');
+
+  const RIDE_FRAMES = Math.round((RIDE.travel + RIDE.settle) * RIDE.fps) + 1;
+  // Zurückgelegter Anteil der Strecke je Bild, ruckfrei angefahren und gebremst
+  const ridePath = Array.from({ length: RIDE_FRAMES }, (_, k) => {
+    const u = Math.min(1, k / RIDE.fps / RIDE.travel);
+    return u * u * u * (10 - 15 * u + 6 * u * u);
+  });
+  // Pendelwinkel je Bild (Bogenmaß): gedämpftes Pendel, angestoßen durch die Beschleunigung der Fahrt
+  const rideSwing = (() => {
+    const dt = 1 / RIDE.fps, omega = 2 * Math.PI / RIDE.period;
+    let a = 0, v = 0;
+    const raw = ridePath.map((s, k) => {
+      const push = k && k < RIDE_FRAMES - 1 ? -(ridePath[k + 1] - 2 * s + ridePath[k - 1]) / (dt * dt) : 0;
+      v += (push - omega * omega * a - 2 * RIDE.damping * omega * v) * dt;
+      a += v * dt;
+      return a;
+    });
+    const scale = RIDE.maxAngle * Math.PI / 180 / Math.max(...raw.map(Math.abs));
+    return raw.map((w, k) => {
+      const rest = Math.min(1, (RIDE_FRAMES - 1 - RIDE.lag * 6 - k) * dt); // am Ende sanft auf null
+      return rest > 0 ? w * scale * rest * rest * (3 - 2 * rest) : 0;
+    });
+  })();
 
   // Vor dem Neuzeichnen aufrufen: behält die alten Gondeln als Kopie, damit sie hinausfahren können.
   function keepOldGondolas() {
-    if (endRide) endRide();
+    if (ride) ride.end();
     const cards = $('#planCards');
     if (!cards.children.length || !canRide()) return null;
     const ghost = cards.cloneNode(true);
@@ -326,82 +350,61 @@
     return ghost;
   }
 
-  function swingFrames(container, shift, atRoof) {
-    const n = shift.length, dt = 1 / RIDE.fps;
-    const scale = RIDE.reach * 400 / shift[n - 1]; // gleicher Ausschlag auf jeder Bildschirmbreite
-    const accel = path => path.map((_, i) => i && i < n - 1 ? (path[i + 1] - 2 * path[i] + path[i - 1]) / (dt * dt) : 0);
-    const done = [];
-    return [...container.children].map((el, i) => {
-      const box = { left: el.offsetLeft, right: el.offsetLeft + el.offsetWidth, top: el.offsetTop, bottom: el.offsetTop + el.offsetHeight };
-      const above = done.filter(o => o.box.bottom <= box.top && o.box.left < box.right && o.box.right > box.left)
-        .sort((a, b) => b.box.bottom - a.box.bottom)[0];
-      const pivot = above || !atRoof ? 38 : 62; // Abstand Aufhängung → Oberkante der Gondel
-      const arm = above ? box.top - pivot - above.pivotY : 0;
-      // Aufhängungspunkt: fährt mit dem Dach, bei der unteren Reihe zusätzlich mit der oberen Gondel
-      const dx = shift.map((_, k) => above ? above.px[k] - arm * Math.sin(above.angle[k]) : 0);
-      const dy = shift.map((_, k) => above ? above.py[k] + arm * (Math.cos(above.angle[k]) - 1) : 0);
-      const push = accel(shift.map((s, k) => -s + dx[k] * RIDE.link));
-      // Höhere (schwerere) Gondeln schwingen etwas langsamer
-      const row = above ? above.row + 1 : 0;
-      const calm = row > 1 ? 0.5 : 1; // ab der dritten Reihe ruhiger, sonst schlägt die Kette unten zu weit aus
-      const omega = 2 * Math.PI / (1.05 + Math.min(el.offsetHeight, 500) / 1000 + (i % 2) * 0.04);
-      const angle = [];
-      let a = 0, v = 0;
-      for (let k = 0; k < n; k++) {
-        v += (-omega * omega * a - 2 * RIDE.damping * omega * v + push[k] * scale) * dt;
-        a += v * dt;
-        const rest = (n - 1 - k) * dt; // letzte Sekunde sanft auf null
-        angle.push(calm * a * (rest < 1 ? rest * rest * (3 - 2 * rest) : 1));
-      }
-      done.push({ box, row, angle, px: dx, py: dy, pivotY: box.top - pivot });
-      return { el, pivot, frames: angle.map((w, k) => ({
-        transform: `translate(${dx[k].toFixed(2)}px, ${dy[k].toFixed(2)}px) rotate(${w.toFixed(4)}rad)`
-      })) };
+  // Jede Gondel hängt an der darüber: Sie wandert mit deren Unterkante mit und folgt einen Hauch später.
+  function swingFrames(container) {
+    const cord = 18;
+    let shift = ridePath.map(() => 0);
+    return [...container.children].map((el, row) => {
+      const angle = rideSwing.map((_, k) => rideSwing[Math.max(0, k - row * RIDE.lag)]);
+      const frames = angle.map((w, k) => ({ transform: `translateX(${shift[k].toFixed(2)}px) rotate(${w.toFixed(5)}rad)` }));
+      const arm = el.offsetHeight + cord;
+      shift = shift.map((x, k) => x - arm * Math.sin(angle[k]));
+      el.style.transformOrigin = `50% ${-cord}px`;
+      return { el, frames };
     });
   }
 
   function rideCarousel(ghost) {
-    if (endRide) endRide();
+    if (ride) ride.end();
     if (!canRide()) return;
     const cards = $('#planCards');
     if (ghost) cards.after(ghost);
-    // Das Bogenmuster wiederholt sich alle 100 px, deshalb endet die Fahrt auf einem Vielfachen davon.
-    const distance = Math.ceil(($('#view-plan').offsetWidth + 40) / 100) * 100;
-    const count = Math.round((RIDE.travel + RIDE.settle) * RIDE.fps) + 1;
-    const shift = Array.from({ length: count }, (_, k) => {
-      const u = Math.min(1, k / RIDE.fps / RIDE.travel);
-      return distance * u * u * u * (10 - 15 * u + 6 * u * u); // ruckfrei anfahren und bremsen
-    });
-    const timing = { duration: (count - 1) / RIDE.fps * 1000, easing: 'linear' };
-    const running = [];
-    const swing = (box, atRoof) => swingFrames(box, shift, atRoof).forEach(({ el, pivot, frames }) => {
-      el.style.transformOrigin = `50% ${-pivot}px`;
-      running.push(el.animate(frames, timing));
-    });
+    // Die Bogenkante wiederholt sich alle 40 px, deshalb endet die Fahrt auf einem Vielfachen davon.
+    const distance = Math.ceil(($('#view-plan').offsetWidth + 40) / 40) * 40;
+    const timing = { duration: (RIDE_FRAMES - 1) / RIDE.fps * 1000, easing: 'linear' };
+    const slide = (el, frame, opts) => el.animate(ridePath.map(frame), { ...timing, ...opts });
 
-    swing(cards, !$('#planNotes').children.length);
-    const arrival = cards.animate(shift.map(s => ({ transform: `translateX(${(distance - s).toFixed(2)}px)` })), timing);
-    running.push(arrival);
+    const arrival = slide(cards, p => ({ transform: `translateX(${((1 - p) * distance).toFixed(2)}px)` }));
+    const running = [arrival, slide($('.topbar'), p => ({ backgroundPosition: `${(-p * distance).toFixed(2)}px 0` }), { pseudoElement: '::after' })];
     if (ghost) {
-      swing(ghost, ghost.classList.contains('at-roof'));
-      running.push(ghost.animate(shift.map(s => ({
-        transform: `translateX(${(-s).toFixed(2)}px)`,
-        visibility: s < distance ? 'visible' : 'hidden' // draußen: nicht zurück ins Bild schwingen
-      })), timing));
+      running.push(slide(ghost, p => ({
+        transform: `translateX(${(-p * distance).toFixed(2)}px)`,
+        visibility: p < 1 ? 'visible' : 'hidden' // draußen: nicht zurück ins Bild schwingen
+      })));
+      swingFrames(ghost).forEach(({ el, frames }) => running.push(el.animate(frames, timing)));
     }
-    running.push($('.topbar').animate(
-      shift.map(s => ({ backgroundPosition: `${(-s).toFixed(2)}px 0, ${(50 - s).toFixed(2)}px 0` })),
-      { ...timing, pseudoElement: '::after' }
-    ));
 
-    const finish = () => {
-      if (endRide !== finish) return;
-      endRide = null;
-      running.forEach(a => a.cancel());
-      if (ghost) ghost.remove();
+    let swinging = [];
+    const current = {
+      // Hängt die sichtbaren Karten in die laufende Fahrt ein, auch wenn sie zwischendurch neu gezeichnet wurden.
+      hang() {
+        swinging.forEach(a => a.cancel());
+        swinging = swingFrames(cards).map(({ el, frames }) => {
+          const a = el.animate(frames, timing);
+          if (arrival.startTime !== null) a.startTime = arrival.startTime; // exakt im Takt der Fahrt
+          return a;
+        });
+      },
+      end() {
+        if (ride !== current) return;
+        ride = null;
+        [...running, ...swinging].forEach(a => a.cancel());
+        if (ghost) ghost.remove();
+      }
     };
-    endRide = finish;
-    arrival.onfinish = finish;
+    ride = current;
+    current.hang();
+    arrival.onfinish = current.end;
   }
 
   async function drawNow() {
@@ -439,6 +442,8 @@
 
   const NOTE_ICONS = { veg: 'leaf', side: 'plate', meat: 'meat' };
 
+  let planHtml = '';
+
   function renderPlan() {
     const s = state.suggestion;
     const dishes = s ? s.ids.map(dishById).filter(Boolean) : [];
@@ -453,17 +458,21 @@
     ).join('');
 
     $('#planEmpty').hidden = !!(s && (dishes.length || notes.length));
-    $('#planCards').innerHTML = dishes.map(d => `
-      <article class="card${dishes.length === 1 || (d.description + d.note).length > 140 ? ' card-wide' : ''}">
+    const html = dishes.map(d => `
+      <article class="card">
         <h2>${esc(d.name)}</h2>
+        <button class="btn btn-small btn-soft" data-action="cook" data-id="${esc(d.id)}" aria-label="${esc(d.name)} als gekocht markieren">Gekocht</button>
         <div class="chips">${chipsHtml(d)}</div>
         ${d.description ? `<p class="card-desc">${linkify(d.description)}</p>` : ''}
         ${d.note ? `<p class="card-note">${linkify(d.note)}</p>` : ''}
-        <div class="card-foot">
-          <span class="card-stats">${esc(statsText(d))}</span>
-          <button class="btn btn-small" data-action="cook" data-id="${esc(d.id)}">${icon('check')}Gekocht</button>
-        </div>
+        ${Planner.stats(d).count ? `<p class="card-stats">${esc(statsText(d))}</p>` : ''}
       </article>`).join('');
+    // Nur bei echten Änderungen neu aufbauen: das ersetzt die Karten und damit laufende Bewegungen.
+    if (html !== planHtml) {
+      planHtml = html;
+      $('#planCards').innerHTML = html;
+      if (ride) ride.hang();
+    }
   }
 
   function renderDishes() {
@@ -513,7 +522,7 @@
         <div class="item-actions">
           <button class="btn btn-icon" data-action="undo" data-id="${esc(d.id)}" ${count ? '' : 'disabled'}
             aria-label="Letzte Markierung für ${esc(d.name)} zurücknehmen" title="Letzte Markierung zurücknehmen">${icon('undo')}</button>
-          <button class="btn btn-primary btn-small" data-action="cook" data-id="${esc(d.id)}">${icon('check')}Gekocht</button>
+          <button class="btn btn-soft btn-small" data-action="cook" data-id="${esc(d.id)}">Gekocht</button>
         </div>
       </li>`;
   }
@@ -542,7 +551,7 @@
   /* ---------- Ansichten ---------- */
 
   function showView(view) {
-    if (endRide) endRide();
+    if (ride) ride.end();
     state.view = view;
     document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== 'view-' + view; });
     document.querySelectorAll('.tab').forEach(t => t.classList.toggle('is-active', t.dataset.goto === view));
@@ -573,7 +582,7 @@
   function fillHistory(dish) {
     const s = Planner.stats(dish);
     $('#historyText').textContent = s.count === 0
-      ? 'Noch nie als gekocht markiert.'
+      ? 'Noch nie gekocht.'
       : `${s.count}× als gekocht markiert, zuletzt am ${dateFmt.format(s.last)}.`;
     const box = $('#historyBox');
     box.querySelector('[data-action="dialog-undo"]').disabled = s.count === 0;

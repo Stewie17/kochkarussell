@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw
 out = sys.argv[1]; os.makedirs(out, exist_ok=True)
 S = 2048
 PETROL=(31,84,96); CREAM=(255,248,239); TRACK=(120,165,172)
-DISH=[(249,199,156),(154,59,30),(166,95,43),(240,160,95)]
+DISH=[(243,214,189),(138,70,48),(181,138,105),(226,180,145)]
 
 def draw(scale):
     im = Image.new('RGB',(S,S),PETROL); d = ImageDraw.Draw(im)
