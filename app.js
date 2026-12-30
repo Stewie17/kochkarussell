@@ -264,7 +264,7 @@
     const prev = snapshot(dish);
     dish.cookLog.push(new Date().toISOString());
     if (!(await saveDish(dish, prev))) { dish.cookLog.pop(); return; }
-    renderAll();
+    glidePlanCards(renderAll);
     toast(`„${dish.name}“ als gekocht markiert.`, {
       actionLabel: 'Rückgängig',
       onAction: () => undoCooked(id, true)
@@ -444,6 +444,24 @@
 
   let planHtml = '';
 
+  /** Seit der Auslosung gekocht? Dann ist das Gericht im aktuellen Vorschlag erledigt. */
+  function isDone(dish) {
+    const drawn = Date.parse(state.suggestion.createdAt);
+    return dish.cookLog.some(iso => Date.parse(iso) >= drawn);
+  }
+
+  /** Führt render aus und lässt die verbliebenen Karten sanft an ihren neuen Platz rücken. */
+  function glidePlanCards(render) {
+    const cards = () => [...$('#planCards').children];
+    const before = new Map(cards().map(el => [el.dataset.dish, el.offsetTop]));
+    render();
+    if (ride || !canRide()) return;
+    cards().forEach(el => {
+      const dy = before.get(el.dataset.dish) - el.offsetTop;
+      if (dy) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 350, easing: 'ease-out' });
+    });
+  }
+
   function renderPlan() {
     const s = state.suggestion;
     const dishes = s ? s.ids.map(dishById).filter(Boolean) : [];
@@ -457,9 +475,17 @@
       `<div class="note"><span class="note-icon">${icon(NOTE_ICONS[n.type] || 'info')}</span><span>${esc(n.text)}</span></div>`
     ).join('');
 
+    // Gekochte Gerichte verschwinden aus dem Vorschlag; unter „Gekocht“ lassen sie sich zurückholen.
+    const open = dishes.filter(d => !isDone(d));
+    const done = dishes.length - open.length;
+    const allDone = done > 0 && !open.length;
+    $('#planDone').hidden = !done || allDone;
+    $('#planDone').textContent = `${done} von ${dishes.length} Gerichten schon gekocht`;
+    $('#planAllDone').hidden = !allDone;
+
     $('#planEmpty').hidden = !!(s && (dishes.length || notes.length));
-    const html = dishes.map(d => `
-      <article class="card">
+    const html = open.map(d => `
+      <article class="card" data-dish="${esc(d.id)}">
         <h2>${esc(d.name)}</h2>
         <button class="btn btn-small btn-soft" data-action="cook" data-id="${esc(d.id)}" aria-label="${esc(d.name)} als gekocht markieren">Gekocht</button>
         <div class="chips">${chipsHtml(d)}</div>
