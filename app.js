@@ -428,6 +428,49 @@
     rideCarousel(oldGondolas);
   }
 
+  /* ---------- Einzelnes Gericht austauschen ---------- */
+
+  // Schon weggetauschte Gerichte des aktuellen Vorschlags: kommen erst wieder, wenn sonst nichts bleibt.
+  let rejected = { drawn: null, ids: new Set() };
+
+  async function showChangedSuggestion(ids, notes) {
+    // createdAt bleibt: Es ist weiterhin dieselbe Auslosung, bereits Gekochtes bleibt also erledigt.
+    state.suggestion = { ...state.suggestion, ids, notes };
+    glidePlanCards(() => { renderPlan(); renderCooked(); });
+    await saveSuggestion();
+    sync.recordSuggestion(state.suggestion).catch(e => console.error(e));
+  }
+
+  async function swapDish(id) {
+    const before = state.suggestion;
+    const dish = dishById(id);
+    if (!before || !dish || !before.ids.includes(id)) return;
+    if (rejected.drawn !== before.createdAt) rejected = { drawn: before.createdAt, ids: new Set() };
+
+    const result = Planner.swap(state.dishes, {
+      ids: before.ids, notes: before.notes, id, rejected: rejected.ids, neutralMeat: FALLBACK,
+      exclude: new Set(state.dishes.filter(isDone).map(d => d.id))
+    });
+    if (!result) {
+      toast('Es gibt gerade kein anderes Gericht zum Tauschen. Lege unter „Gerichte“ weitere an.');
+      return;
+    }
+    rejected.ids.add(id);
+    const replace = (ids, from, to) => ids.map(x => (x === from ? to : x));
+    await showChangedSuggestion(replace(before.ids, id, result.id), result.notes);
+    toast(`„${dish.name}“ ausgetauscht.`, {
+      actionLabel: 'Rückgängig',
+      onAction: () => {
+        const now = state.suggestion;
+        // Inzwischen neu ausgelost oder weiter getauscht (auch auf dem anderen iPhone)? Dann nichts überschreiben.
+        if (!now || now.createdAt !== before.createdAt || !now.ids.includes(result.id) || now.ids.includes(id)) return;
+        rejected.ids.delete(id);
+        rejected.ids.add(result.id);
+        showChangedSuggestion(replace(now.ids, result.id, id), before.notes);
+      }
+    });
+  }
+
   /* ---------- Rendern ---------- */
 
   function renderAll() {
@@ -450,13 +493,14 @@
     return dish.cookLog.some(iso => Date.parse(iso) >= drawn);
   }
 
-  /** Führt render aus und lässt die verbliebenen Karten sanft an ihren neuen Platz rücken. */
+  /** Führt render aus, lässt die verbliebenen Karten sanft an ihren neuen Platz rücken und neue einblenden. */
   function glidePlanCards(render) {
     const cards = () => [...$('#planCards').children];
     const before = new Map(cards().map(el => [el.dataset.dish, el.offsetTop]));
     render();
     if (ride || !canRide()) return;
     cards().forEach(el => {
+      if (!before.has(el.dataset.dish)) { el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 350, easing: 'ease-out' }); return; }
       const dy = before.get(el.dataset.dish) - el.offsetTop;
       if (dy) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 350, easing: 'ease-out' });
     });
@@ -486,12 +530,17 @@
     $('#planEmpty').hidden = !!(s && (dishes.length || notes.length));
     const html = open.map(d => `
       <article class="card" data-dish="${esc(d.id)}">
+        <div class="card-text">
         <h2>${esc(d.name)}</h2>
-        <button class="btn btn-small btn-soft" data-action="cook" data-id="${esc(d.id)}" aria-label="${esc(d.name)} als gekocht markieren">Gekocht</button>
         <div class="chips">${chipsHtml(d)}</div>
         ${d.description ? `<p class="card-desc">${linkify(d.description)}</p>` : ''}
         ${d.note ? `<p class="card-note">${linkify(d.note)}</p>` : ''}
         ${Planner.stats(d).count ? `<p class="card-stats">${esc(statsText(d))}</p>` : ''}
+        </div>
+        <div class="card-actions">
+          <button class="btn btn-small btn-soft" data-action="cook" data-id="${esc(d.id)}" aria-label="${esc(d.name)} als gekocht markieren">Gekocht</button>
+          <button class="btn btn-small btn-plain" data-action="swap" data-id="${esc(d.id)}" aria-label="${esc(d.name)} gegen ein anderes Gericht tauschen">Tauschen</button>
+        </div>
       </article>`).join('');
     // Nur bei echten Änderungen neu aufbauen: das ersetzt die Karten und damit laufende Bewegungen.
     if (html !== planHtml) {
@@ -1084,6 +1133,7 @@
       switch (el.dataset.action) {
         case 'draw': drawNow(); break;
         case 'cook': markCooked(id); break;
+        case 'swap': swapDish(id); break;
         case 'undo': undoCooked(id); break;
         case 'new-dish': openDishDialog(null); break;
         case 'edit': openDishDialog(id); break;
@@ -1226,12 +1276,14 @@
     }, 150);
   }
 
-  /** Ein anderes Gerät hat neu ausgelost: denselben Vorschlag anzeigen. */
+  /** Ein anderes Gerät hat neu ausgelost oder getauscht: denselben Vorschlag anzeigen. */
   function applySyncedSuggestion(s, fromOther) {
+    const sameDraw = !!s && !!state.suggestion && s.createdAt === state.suggestion.createdAt;
     state.suggestion = s && Array.isArray(s.ids) ? s : null;
     renderPlan();
     renderCooked();
-    if (fromOther && s && s.ids.length) toast('Neuer Vorschlag vom anderen iPhone übernommen.');
+    if (fromOther && s && s.ids.length) toast(sameDraw
+      ? 'Ein Gericht wurde auf dem anderen iPhone ausgetauscht.' : 'Neuer Vorschlag vom anderen iPhone übernommen.');
   }
 
   const sync = new SyncCore.Engine(DB.syncStore, {

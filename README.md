@@ -104,5 +104,8 @@ Bei jedem Tippen auf **„Gerichte auslosen“** passiert Folgendes (`planner.js
 Kann eine Regel nicht eingehalten werden, erscheint **direkt über dem Vorschlag** ein Hinweis, was ergänzt werden sollte,
 etwa „Es gibt zu wenige vegetarische Gerichte …“ oder „Es gibt zu wenige verschiedene Beilagen …“.
 
+Passt dir ein einzelnes Gericht nicht, tippe auf seiner Karte auf **„Tauschen“**. Die App sucht dann nach denselben Regeln Ersatz,
+passend zu den übrigen Gerichten. Schon weggetauschte Gerichte kommen erst wieder, wenn sonst keines mehr übrig ist.
+
 Ein Gericht zählt erst als gekocht, wenn du **„✅ Gekocht“** antippst. Das bloße Auslosen ändert nichts an der Historie.
 Die Karte verschwindet dann aus dem aktuellen Vorschlag. Mit **„Rückgängig“** oder dem Rückgängig-Knopf im Bereich **„Gekocht“** kommt sie zurück.

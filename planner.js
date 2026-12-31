@@ -251,5 +251,54 @@
     }
   }
 
-  global.Planner = { draw, stats, weight, targetCount, vegRange, TARGET, TARGET_MIN, TARGET_MAX };
+  /**
+   * Tauscht ein einzelnes Gericht des Vorschlags aus. Es gelten dieselben Vorlieben wie beim
+   * Auslosen, bezogen auf die übrigen Gerichte: Vegetarier-Anteil, dann Beilage, dann Fleischart.
+   * @param {Array} dishes   alle Gerichte
+   * @param {Object} opts    { ids: string[], notes: [], id: string, exclude: Set (nicht erlaubt), rejected: Set (nur wenn sonst nichts bleibt),
+   *                           neutralMeat: string, random: () => number, now: number }
+   * @returns {{ id: string, notes: [] } | null}  null, wenn es kein anderes Gericht gibt
+   */
+  function swap(dishes, opts) {
+    const now = opts.now || Date.now();
+    const neutralMeat = opts.neutralMeat || 'Sonstiges';
+    const sideOf = (d) => d.side || 'Sonstiges';
+    const meatOf = (d) => (d.vegetarian || !d.meat || d.meat === neutralMeat ? null : d.meat);
+
+    const others = dishes.filter(d => d.id !== opts.id && opts.ids.includes(d.id));
+    const allowed = dishes.filter(d => !opts.ids.includes(d.id) && !opts.exclude.has(d.id));
+    const fresh = allowed.filter(d => !opts.rejected.has(d.id));
+    let pool = fresh.length ? fresh : allowed;
+    if (!pool.length) return null;
+
+    const n = others.length + 1;
+    const range = vegRange(n);
+    // Abstand zum gewünschten Vegetarier-Anteil (0 = passt)
+    const vegMiss = (set) => {
+      const v = set.filter(d => d.vegetarian).length;
+      return Math.max(range.min - v, v - range.max, 0);
+    };
+    const keepBest = (penalty) => {
+      const min = Math.min(...pool.map(penalty));
+      pool = pool.filter(d => penalty(d) === min);
+    };
+    keepBest(d => vegMiss([...others, d]));
+    keepBest(d => others.filter(o => sideOf(o) === sideOf(d)).length);
+    keepBest(d => (meatOf(d) && others.some(o => meatOf(o) === meatOf(d)) ? 1 : 0));
+
+    const ctx = { now, minCount: Math.min(...dishes.map(d => stats(d).count)) };
+    const pick = weightedPick(pool, pool.map(d => weight(d, ctx)), opts.random || Math.random);
+
+    // Hinweise, die durch den Tausch erledigt sind, fallen weg.
+    const set = [...others, pick];
+    const meats = set.map(meatOf).filter(Boolean);
+    const solved = {
+      veg: vegMiss(set) === 0,
+      side: new Set(set.map(sideOf)).size >= Math.min(n, TARGET),
+      meat: new Set(meats).size === meats.length
+    };
+    return { id: pick.id, notes: (opts.notes || []).filter(note => !solved[note.type]) };
+  }
+
+  global.Planner = { draw, swap, stats, weight, targetCount, vegRange, TARGET, TARGET_MIN, TARGET_MAX };
 })(typeof window !== 'undefined' ? window : globalThis);

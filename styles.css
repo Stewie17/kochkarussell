@@ -176,7 +176,7 @@ code { font-size: 0.9em; }
 /* Karten: flache Gondeln untereinander, jede hängt an einer dünnen Schnur */
 .cards { display: grid; grid-template-columns: minmax(0, 1fr); }
 .card {
-  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; align-items: center;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; align-items: start;
   margin-top: var(--cord); padding: 12px 12px 13px 16px;
   background: var(--surface); border-radius: var(--radius);
 }
@@ -187,9 +187,11 @@ code { font-size: 0.9em; }
 /* Die erste Schnur reicht bis unter das Dach */
 :is(.notes:empty + .cards, .cards.at-roof) .card:first-child::before { height: 48px; }
 .card h2 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
-.card .btn { grid-column: 2; grid-row: 1 / span 2; }
+.card-text { display: grid; gap: 3px; }
+.card-actions { display: grid; margin-bottom: -6px; }
+.btn-plain { background: none; border-color: transparent; color: var(--primary); padding: 8px 4px; }
 .card-desc, .card-note, .card-stats {
-  grid-column: 1 / -1; margin: 0; font-size: 16px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere;
+  margin: 0; font-size: 16px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere;
 }
 .card-desc, .card-note { white-space: pre-wrap; }
 .chips { display: flex; flex-wrap: wrap; gap: 0 12px; }
